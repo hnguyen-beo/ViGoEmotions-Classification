@@ -7,11 +7,23 @@ from pathlib import Path
 SPLITS = ('test', 'validation', 'train')
 
 
+def validate_mapping(mapping, num_labels=None):
+    """Require nonblank names and consecutive integer IDs, excluding booleans."""
+    if not isinstance(mapping, dict) or not mapping:
+        raise ValueError('Label mapping must be a nonempty dictionary')
+    if any(not isinstance(name, str) or not name.strip() or type(index) is not int
+           for name, index in mapping.items()):
+        raise ValueError('Label mapping requires nonblank names and integer IDs')
+    if sorted(mapping.values()) != list(range(len(mapping))):
+        raise ValueError('Label IDs must be unique and consecutive from zero')
+    if num_labels is not None and len(mapping) != num_labels:
+        raise ValueError(f'Mapping has {len(mapping)} labels; expected {num_labels}')
+
+
 def load_mapping(path):
     """Read the agreed label-to-index mapping."""
     mapping = json.loads(Path(path).read_text(encoding='utf-8'))
-    if not mapping or sorted(mapping.values()) != list(range(len(mapping))):
-        raise ValueError('Invalid label mapping')
+    validate_mapping(mapping)
     return mapping
 
 
@@ -24,6 +36,7 @@ def clean_text(text):
 
 def multi_hot(labels, mapping):
     """Encode raw label IDs or names; repeated labels are idempotent."""
+    validate_mapping(mapping)
     if isinstance(labels, str):
         labels = ast.literal_eval(labels)
     if not isinstance(labels, (list, tuple)) or not labels:

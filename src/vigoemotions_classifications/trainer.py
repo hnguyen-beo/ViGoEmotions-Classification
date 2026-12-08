@@ -8,11 +8,17 @@ import numpy as np
 import torch
 from torch import nn
 
-from .evaluation import compute_metrics, compute_per_label_metrics, select_threshold
+from .evaluation import (
+    DEFAULT_THRESHOLD_CANDIDATES, compute_metrics, compute_per_label_metrics,
+    select_threshold,
+)
+from .preprocessing import validate_mapping
 
 
 def set_seed(seed=42):
     """Seed Python, NumPy and PyTorch before model initialization."""
+    if type(seed) is not int or not 0 <= seed < 2**32:
+        raise ValueError('seed must be an integer in [0, 2**32)')
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -73,26 +79,51 @@ def save_json(path, data):
 
 def fit(model, train_loader, val_loader, config, output_dir, *, mapping=None,
         criterion=None, input_keys=('input_ids', 'attention_mask')):
-    """Select checkpoint by validation Macro-F1, then tune threshold on validation."""
+    """Select the best checkpoint and tune a global threshold on validation.
+
+    Use a new or empty output directory for each run. Call set_seed before model
+    initialization as well: reseeding here only controls the training phase.
+    Returns metrics plus best_epoch, threshold, val_loss, checkpoint_path and
+    output_dir; existing metric keys remain available at the top level.
+    """
     out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    if config['epochs'] < 1 or config.get('patience', 3) < 1:
-        raise ValueError('epochs and patience must be positive')
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise FileExistsError(f'Output directory must be new or empty: {out}')
+    patience = config.get('patience', 3)
+    if (type(config['epochs']) is not int or config['epochs'] < 1
+            or type(patience) is not int or patience < 1):
+        raise ValueError('epochs and patience must be positive integers')
+    threshold = config.get('monitor_threshold', 0.5)
+    if (not np.isscalar(threshold) or not isinstance(threshold, (int, float))
+            or not np.isfinite(threshold) or not 0 <= threshold <= 1):
+        raise ValueError('monitor_threshold must be a finite number in [0, 1]')
+    if mapping is not None:
+        validate_mapping(mapping)
+    seed = config.get('seed', 42)
+    set_seed(seed)
+    for loader in (train_loader, val_loader):
+        generator = getattr(loader, 'generator', None)
+        if generator is not None:
+            generator.manual_seed(seed)
     device = torch.device(config.get('device', 'cuda' if torch.cuda.is_available() else 'cpu'))
     model.to(device)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=config['lr'], weight_decay=config.get('weight_decay', 0.01),
     )
-    threshold = config.get('monitor_threshold', 0.5)
     options = {'criterion': criterion, 'input_keys': input_keys}
     history, best, stale = [], -1.0, 0
+    out.mkdir(parents=True, exist_ok=True)
     save_json(out / 'config.json', {**config, 'device': str(device),
+              'seed': seed, 'patience': patience, 'optimizer': 'AdamW',
+              'weight_decay': optimizer.defaults['weight_decay'],
               'monitor_threshold': threshold, 'input_keys': list(input_keys),
               'loss': type(criterion).__name__ if criterion is not None else 'BCEWithLogitsLoss',
               'label_mapping': mapping})
     for epoch in range(1, config['epochs'] + 1):
         train_loss, *_ = run_epoch(model, train_loader, device, optimizer, **options)
         val_loss, y, p, _ = run_epoch(model, val_loader, device, **options)
+        if mapping is not None:
+            validate_mapping(mapping, num_labels=y.shape[1])
         metrics = compute_metrics(y, p, threshold)
         row = {'epoch': epoch, 'train_loss': train_loss, 'val_loss': val_loss, **metrics}
         history.append(row)
@@ -104,7 +135,7 @@ def fit(model, train_loader, val_loader, config, output_dir, *, mapping=None,
             torch.save(model.state_dict(), out / 'best_model.pt')
         else:
             stale += 1
-            if stale >= config.get('patience', 3):
+            if stale >= patience:
                 break
     model.load_state_dict(torch.load(out / 'best_model.pt', map_location=device, weights_only=True))
     val_loss, y, p, ids = run_epoch(model, val_loader, device, **options)
@@ -113,6 +144,11 @@ def fit(model, train_loader, val_loader, config, output_dir, *, mapping=None,
     metrics = compute_metrics(y, p, chosen)
     result = {'best_epoch': best_epoch, 'threshold': chosen, 'val_loss': val_loss, **metrics}
     save_json(out / 'validation_metrics.json', result)
+    save_json(out / 'thresholds.json', {
+        'threshold': chosen, 'strategy': 'global', 'selected_on': 'validation',
+        'metric': 'macro_f1', 'candidates': list(DEFAULT_THRESHOLD_CANDIDATES),
+        'tie_break': 'closest_to_0.5',
+    })
     if mapping is not None:
         save_json(out / 'per_label_metrics.json', compute_per_label_metrics(y, p, mapping, chosen))
     with (out / 'validation_predictions.jsonl').open('w', encoding='utf-8') as file:
@@ -120,4 +156,5 @@ def fit(model, train_loader, val_loader, config, output_dir, *, mapping=None,
             row = {'id': sample_id, 'split': 'validation', 'labels': target.astype(int).tolist(),
                    'probabilities': prob.tolist(), 'predictions': (prob >= chosen).astype(int).tolist()}
             file.write(json.dumps(row) + '\n')
-    return metrics
+    return {**result, 'checkpoint_path': str((out / 'best_model.pt').resolve()),
+            'output_dir': str(out.resolve())}
