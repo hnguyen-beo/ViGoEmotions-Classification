@@ -1,0 +1,25 @@
+{
+  "test": {
+    "input": 2067,
+    "duplicates": 0,
+    "repeated_label_rows": 1,
+    "removed_ids": [],
+    "output": 2067
+  },
+  "validation": {
+    "input": 2066,
+    "duplicates": 0,
+    "repeated_label_rows": 0,
+    "removed_ids": [],
+    "output": 2066
+  },
+  "train": {
+    "input": 16531,
+    "duplicates": 1,
+    "repeated_label_rows": 0,
+    "removed_ids": [
+      "1698"
+    ],
+    "output": 16530
+  }
+}
