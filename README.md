@@ -864,13 +864,13 @@ artifacts/experiments/E3/alpha_0.1/seed_42/
 ├── environment.txt
 ├── best_model.pt
 ├── thresholds.json
-├── history.csv
-├── metrics_validation.json
-├── metrics_test.json
-├── per_label_validation.csv
-├── per_label_test.csv
-├── predictions_validation.csv
-└── predictions_test.csv
+├── history.json
+├── validation_metrics.json
+├── test_metrics.json
+├── per_label_metrics.json
+├── per_label_test_metrics.json
+├── validation_predictions.jsonl
+└── test_predictions.jsonl
 ```
 
 `config.json` ghi cấu hình đã dùng: backbone/revision, tokenizer, max length,
@@ -878,6 +878,55 @@ optimizer, early stopping, seed, alpha nếu có, phiên bản dữ liệu, th�
 phiên bản mô tả/embedding/ma trận tương quan. `thresholds.json` ghi threshold
 và cách chọn trên validation. Dự đoán lưu ID mẫu, nhãn thật, xác suất và nhãn
 được dự đoán. Thời gian và tài nguyên được báo cáo khi có thể.
+
+`fit()` hiện tạo các file cho validation, `config.json`, `history.json`,
+`best_model.pt` và `thresholds.json`. `per_label_metrics.json` chứa kết quả
+validation và chỉ được tạo khi truyền mapping. Các file test trong cây trên
+là đầu ra cần bổ sung ở bước đánh giá sau khi chốt cấu hình. Mỗi dòng JSONL
+chứa một mẫu; notebook có thể đọc bằng `pandas.read_json(path, lines=True)`.
+`thresholds.json` lưu global threshold, tập giá trị khảo sát, tiêu chí Macro-F1,
+split validation và quy tắc ưu tiên giá trị gần 0.5 khi hòa điểm.
+
+Thư mục truyền vào `fit()` phải mới hoặc rỗng; hàm báo `FileExistsError` nếu
+đã có dữ liệu. Khi chạy lại cùng cấu hình/seed, dùng thư mục lần chạy riêng,
+ví dụ `seed_42/run_02/`. Lưu commit và environment vào thư mục sau khi `fit()`
+khởi tạo kết quả. Hàm trả các metrics ở cấp ngoài cùng cùng `best_epoch`,
+`threshold`, `val_loss`, `checkpoint_path` và `output_dir`.
+
+Notebook dùng chung quy trình seed: gọi `set_seed(seed)` trước khi tạo model,
+truyền cùng seed cho `build_loaders()` và cấu hình `fit()`. `fit()` áp dụng lại
+seed cho giai đoạn train và generator của loader; bước này không thay thế
+việc seed trước khi khởi tạo tham số. Sau `smoke_test()`, tạo lại model và
+loaders trước lần huấn luyện chính thức.
+
+Ví dụ điều phối E1 sau preprocessing (`model_rev` và `data_rev` lấy từ EDA,
+`data_dir` là đối tượng `Path` trỏ đến thư mục JSONL đã xử lý và mapping,
+`output_dir` là thư mục kết quả mới):
+
+```python
+from vigoemotions_classifications.dataset import build_loaders
+from vigoemotions_classifications.models.baseline import BaselineModel
+from vigoemotions_classifications.preprocessing import load_mapping
+from vigoemotions_classifications.trainer import fit, set_seed
+
+mapping = load_mapping(data_dir / 'label_mapping.json')
+config = {
+    'backbone': 'uitnlp/visobert', 'revision': model_rev,
+    'dataset': 'uitnlp/vigoemotions', 'dataset_revision': data_rev,
+    'seed': 42, 'max_length': 128, 'batch_size': 16,
+    'epochs': 10, 'patience': 3, 'lr': 2e-5,
+    'weight_decay': 0.01, 'monitor_threshold': 0.5,
+}
+set_seed(config['seed'])
+model = BaselineModel(config['backbone'], len(mapping), revision=config['revision'])
+loaders = build_loaders(
+    data_dir, config['backbone'], len(mapping), config['max_length'],
+    config['batch_size'], seed=config['seed'], revision=config['revision'],
+)
+result = fit(model, loaders['train'], loaders['validation'], config,
+             output_dir, mapping=mapping)
+# Dùng result['checkpoint_path'] và result['threshold'] ở notebook đánh giá.
+```
 
 `git_commit.txt` ghi SHA của code đã chạy; `environment.txt` ghi thư viện thực
 tế trên Kaggle. Cây trên là đường dẫn tương đối của artifacts; khi chạy trên

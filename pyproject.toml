@@ -7,7 +7,20 @@ authors = [
     { name = "hnguyen-beo", email = "hnguyen.031006@gmail.com" }
 ]
 requires-python = ">=3.13,<3.14"
-dependencies = []
+dependencies = [
+    "datasets>=5.2.0",
+    "ipykernel>=7.4.0",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "pandas>=3.1.2",
+    "protobuf>=7.36.2",
+    "scikit-learn>=1.9.1",
+    "seaborn>=0.13.2",
+    "sentencepiece>=0.2.3",
+    "tiktoken>=0.14.0",
+    "torch>=2.15.0",
+    "transformers>=5.26.0",
+]
 
 [project.scripts]
 vigoemotions-classifications = "vigoemotions_classifications:main"
