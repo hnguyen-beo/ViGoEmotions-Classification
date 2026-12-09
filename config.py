@@ -15,16 +15,16 @@ DATASET = "uitnlp/vigoemotions"
 BACKBONE = "uitnlp/visobert"
 NUM_LABELS = 28
 MAX_LENGTH = 128
-DROPOUT = 0.1
+DROPOUT = 0.2
 
 # Shared training configuration
 CONFIG = {
     "seed": 42,
     "batch_size": 16,
     "epochs": 30,
-    "lr": 2e-5,
+    "lr": 1e-5,
     "weight_decay": 0.01,
-    "patience": 3,
+    "patience": 2,
     "monitor_threshold": 0.5,
     "device": "cuda" if torch.cuda.is_available() else "cpu",
 }

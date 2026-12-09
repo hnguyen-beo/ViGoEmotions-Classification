@@ -316,6 +316,9 @@ dùng chung, kết quả validation trong `artifacts/experiments/E1/`.
 
 Lần chạy Kaggle với seed 42 chọn checkpoint ở epoch 7 và ngưỡng 0,25.
 Macro-F1 validation đạt 0,5471 và Micro-F1 validation đạt 0,5716.
+Lần chạy này dùng `patience=3`, `dropout=0.1` và `lr=2e-5`.
+Các lần chạy mới của E1 và E2 đọc mặc định từ `config.py` với
+`patience=2`, `dropout=0.2` và `lr=1e-5`.
 
 **Tiêu chí chuyển bước:** checkpoint nạp lại cho dự đoán nhất quán; metrics
 validation tính được và toàn bộ cấu hình của lần chạy đã được lưu.
@@ -642,7 +645,7 @@ trực tiếp:
 
 ```bash
 python scripts/train.py --smoke-test
-python scripts/train.py
+python scripts/train.py --output-dir artifacts/experiments/E1/seed_42_run_02
 ```
 
 #### Bước 7 — Lưu kết quả trước khi kết thúc phiên
@@ -915,17 +918,19 @@ from vigoemotions_classifications.dataset import build_loaders
 from vigoemotions_classifications.models.baseline import BaselineModel
 from vigoemotions_classifications.preprocessing import load_mapping
 from vigoemotions_classifications.trainer import fit, set_seed
+from config import CONFIG, DROPOUT
 
 mapping = load_mapping(data_dir / 'label_mapping.json')
 config = {
+    **CONFIG,
     'backbone': 'uitnlp/visobert', 'revision': model_rev,
     'dataset': 'uitnlp/vigoemotions', 'dataset_revision': data_rev,
     'seed': 42, 'max_length': 128, 'batch_size': 16,
-    'epochs': 10, 'patience': 3, 'lr': 2e-5,
-    'weight_decay': 0.01, 'monitor_threshold': 0.5,
+    'dropout': DROPOUT,
 }
 set_seed(config['seed'])
-model = BaselineModel(config['backbone'], len(mapping), revision=config['revision'])
+model = BaselineModel(config['backbone'], len(mapping), dropout=config['dropout'],
+                      revision=config['revision'])
 loaders = build_loaders(
     data_dir, config['backbone'], len(mapping), config['max_length'],
     config['batch_size'], seed=config['seed'], revision=config['revision'],
