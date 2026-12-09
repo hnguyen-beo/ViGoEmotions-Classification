@@ -301,19 +301,21 @@ nhãn gốc; ba mô hình có thể dùng cùng DataLoader và mapping.
 
 **Mục tiêu:** có baseline và quy trình huấn luyện/đánh giá dùng lại cho E2/E3.
 
-- [ ] Xây `models/baseline.py` với ViSoBERT và Linear Head; kiểm tra logits
+- [x] Xây `models/baseline.py` với ViSoBERT và Linear Head; kiểm tra logits
   đúng kích thước và loss tính trực tiếp bằng `BCEWithLogitsLoss`.
-- [ ] Xây `trainer.py`: seed, AdamW, vòng lặp train/validation, lưu lịch sử,
+- [x] Xây `trainer.py`: seed, AdamW, vòng lặp train/validation, lưu lịch sử,
   checkpoint và early stopping theo validation Macro-F1.
-- [ ] Xây phần tính metrics trong `evaluation.py`. Ghi rõ threshold dùng khi
+- [x] Xây phần tính metrics trong `evaluation.py`. Ghi rõ threshold dùng khi
   theo dõi validation và áp dụng cùng chính sách cho cả ba mô hình.
-- [ ] Chạy thử trên ít batch để kiểm tra loss, cập nhật tham số và việc nạp lại
-  checkpoint trước khi chạy toàn bộ tập train.
-- [ ] Huấn luyện E1 với tối thiểu một seed; chọn checkpoint và threshold bằng
+- [x] Chạy thử hai batch trên GPU để kiểm tra dữ liệu, loss và cập nhật tham số.
+- [x] Huấn luyện E1 với tối thiểu một seed; chọn checkpoint và threshold bằng
   validation, lưu cấu hình, lịch sử và dự đoán validation. Chưa đánh giá test.
 
 **Đầu ra:** `03a_training_baseline.ipynb`, `baseline.py`, trainer và metrics
 dùng chung, kết quả validation trong `artifacts/experiments/E1/`.
+
+Lần chạy Kaggle với seed 42 chọn checkpoint ở epoch 7 và ngưỡng 0,25.
+Macro-F1 validation đạt 0,5471 và Micro-F1 validation đạt 0,5716.
 
 **Tiêu chí chuyển bước:** checkpoint nạp lại cho dự đoán nhất quán; metrics
 validation tính được và toàn bộ cấu hình của lần chạy đã được lưu.
@@ -474,7 +476,6 @@ khớp cấu hình ban đầu của repo.
 
 Ở máy, khai báo dependencies thực sự dùng trong `pyproject.toml`, cập nhật
 `uv.lock` và thiết lập môi trường bằng `uv sync`. Không đưa `.venv/` lên GitHub.
-Dependencies hiện chưa được khai báo nên repo chưa sẵn sàng chạy huấn luyện.
 
 Tổ chức các phần việc như sau; cây thư mục đầy đủ nằm ở mục 11.1:
 
@@ -482,12 +483,13 @@ Tổ chức các phần việc như sau; cây thư mục đầy đủ nằm ở 
 | --- | --- |
 | `src/vigoemotions_classifications/` | Logic dữ liệu, mô hình, huấn luyện, metrics và SHAP |
 | `scripts/` | Điểm chạy các bước: tiền xử lý, train, đánh giá, giải thích |
-| `configs/` | Cấu hình E1/E2/E3: backbone, seed, batch size, learning rate, alpha… |
+| `config.py` | Cấu hình mặc định dùng chung |
+| `configs/` | Vị trí dự kiến cho cấu hình riêng của các thí nghiệm |
 | `notebooks/` | EDA, biểu đồ và điều phối chạy trên Kaggle |
 
-`scripts/train.py` đọc cấu hình rồi gọi model và trainer trong package;
-không sao chép toàn bộ logic vào notebook. Đường dẫn dữ liệu và đầu ra phải
-nhận qua cấu hình/tham số để thay đổi giữa máy và Kaggle.
+`scripts/train.py` dùng mặc định từ `config.py` và gọi mô hình E1 cùng trainer
+trong package. Notebook 03a truyền các tham số như `--data-dir`, `--output-dir`,
+`--seed`, `--epochs` và `--batch-size` cho script.
 
 #### Bước 2 — Viết từng phần và kiểm tra nhỏ ở máy
 
@@ -616,29 +618,32 @@ vào cấu hình. Phân biệt ba vị trí:
 | Đường dẫn | Công dụng |
 | --- | --- |
 | `/kaggle/input/…` | Nguồn dữ liệu đã gắn vào notebook; chỉ đọc |
-| `/kaggle/working/vigoemotions/` | Repo code đã clone |
-| `/kaggle/working/artifacts/` | Dữ liệu sinh thêm và kết quả cần lưu |
+| `/kaggle/working/ViGoEmotions-Classification/` | Vị trí clone mặc định của notebook 03a |
+| `<repo_root>/artifacts/experiments/E1/seed_42/` | Kết quả E1 mặc định của notebook 03a |
 
 Giữ split chính thức. Mapping, mô tả nhãn, embeddings và ma trận tương quan
 phải khớp thứ tự nhãn; Pearson chỉ tính từ train.
 
 #### Bước 6 — Chạy thử rồi huấn luyện
 
-Chạy thử vài batch trên Kaggle để kiểm tra GPU, bộ nhớ, dữ liệu và checkpoint.
-Lệnh chạy thử cụ thể sẽ được bổ sung khi hiện thực script. Sau khi kiểm tra ổn,
-gọi lệnh train; ví dụ giao diện dự kiến cho E1:
+Mở `notebooks/03a_training_baseline.ipynb` trên Kaggle, gắn Dataset ViGoEmotions,
+bật Internet và chọn GPU. Cell đầu tự clone nhánh `main` khi cần. Giữ
+`data_dir = None` để notebook tìm thư mục trong `/kaggle/input` chứa
+`label_mapping.json`, `train.jsonl` và `validation.jsonl`. Nếu có nhiều thư mục
+phù hợp, điền `data_dir = Path("đường_dẫn_dataset")`.
 
-```python
-!python scripts/train.py --config configs/E1.json --output-dir /kaggle/working/artifacts/experiments/E1/seed_42
+Kiểm tra dòng **Dữ liệu** và **Thiết bị** trong cell cấu hình. Chạy cell
+**Chạy thử hai batch**. Khi thấy `Smoke test passed on cuda`, chạy tiếp cell
+**Huấn luyện E1**. Trainer chọn checkpoint và ngưỡng dự đoán trên validation.
+Đánh giá test sau khi đã chốt cấu hình.
+
+Khi chạy từ thư mục gốc của repo với dữ liệu trong `data/processed/`, có thể gọi
+trực tiếp:
+
+```bash
+python scripts/train.py --smoke-test
+python scripts/train.py
 ```
-
-Khi hiện thực cấu hình E1, đường dẫn dữ liệu phải trỏ đến nguồn đã chuẩn bị ở
-bước 5. Kiểm tra GPU có được sử dụng bằng `torch.cuda.is_available()` và bảo
-đảm trainer đưa model/batch lên thiết bị phù hợp.
-
-E2 và E3 gọi cùng script với cấu hình và thư mục đầu ra tương ứng. Chọn alpha,
-threshold và checkpoint trên validation; chỉ đánh giá test khi đã chốt cấu
-hình. Notebook cần báo rõ lệnh thành công trước khi chạy bước tiếp theo.
 
 #### Bước 7 — Lưu kết quả trước khi kết thúc phiên
 
@@ -647,8 +652,10 @@ Mỗi lần chạy lưu cấu hình, checkpoint, lịch sử, metrics và dự �
 đầu ra E1 đã được tạo:
 
 ```python
-!git rev-parse HEAD > /kaggle/working/artifacts/experiments/E1/seed_42/git_commit.txt
-!python -m pip freeze > /kaggle/working/artifacts/experiments/E1/seed_42/environment.txt
+commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_root, text=True)
+(output_dir / "git_commit.txt").write_text(commit, encoding="utf-8")
+environment = subprocess.check_output([sys.executable, "-m", "pip", "freeze"], text=True)
+(output_dir / "environment.txt").write_text(environment, encoding="utf-8")
 ```
 
 Dùng **Save Version → Save & Run All** để chạy notebook từ đầu và tạo phiên
@@ -826,9 +833,9 @@ ViGoEmotions-Classification/
   Logic dùng lại nằm trong `src/vigoemotions_classifications/`, phù hợp với
   cấu hình package `uv_build` hiện tại. Notebook huấn luyện trên Kaggle chủ yếu
   lấy code từ GitHub, thiết lập môi trường và gọi script.
-- `scripts/`: các điểm chạy tiền xử lý, huấn luyện, đánh giá và SHAP, tái sử
-  dụng logic trong package. `configs/E1.json`, `E2.json`, `E3.json` chứa cấu hình
-  thí nghiệm; đường dẫn dữ liệu/đầu ra có thể điều chỉnh theo nơi chạy.
+- `scripts/` chứa điểm chạy E1 và là nơi đặt các lệnh tiền xử lý, đánh giá và
+  SHAP khi triển khai. `configs/` là vị trí dự kiến cho cấu hình riêng của
+  các thí nghiệm.
 - `baseline.py`: E1 với Linear Head. `label_semantic.py`: E2 với các phép chiếu
   học được, cosine similarity, scale và bias. `label_embeddings.py` mã hóa trước
   mô tả bằng ViSoBERT để tạo ma trận E và giữ E cố định khi huấn luyện.
@@ -929,9 +936,9 @@ result = fit(model, loaders['train'], loaders['validation'], config,
 ```
 
 `git_commit.txt` ghi SHA của code đã chạy; `environment.txt` ghi thư viện thực
-tế trên Kaggle. Cây trên là đường dẫn tương đối của artifacts; khi chạy trên
-Kaggle, đặt đầu ra dưới `/kaggle/working/artifacts/` và lưu cùng phiên bản
-notebook. Giữ liên kết đến phiên bản notebook/kết quả trong ghi chú thực nghiệm.
+tế trên Kaggle. Notebook 03a lưu đầu ra trong thư mục in ở dòng **Kết quả**,
+mặc định là `artifacts/experiments/E1/seed_42/` trong repo clone. Lưu cả thư mục
+kết quả cùng phiên bản notebook để dùng lại checkpoint và ngưỡng khi đánh giá.
 
 `correlation_matrix.csv` lưu Pearson gốc; `correlation_matrix_normalized.csv`
 lưu ma trận dùng trong E3. `artifacts/figures/` chứa biểu đồ EDA, heatmap và
