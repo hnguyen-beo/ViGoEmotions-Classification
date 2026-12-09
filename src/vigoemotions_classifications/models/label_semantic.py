@@ -117,7 +117,10 @@ class LabelSemanticModel(nn.Module):
             metadata['hidden_size'], artifact['embeddings'], projection_dim, initial_scale,
         )
         self.dropout = nn.Dropout(dropout)
-        self.encoder = AutoModel.from_pretrained(self.backbone, revision=self.revision)
+        # Classification uses raw CLS, so the pretrained pooler is unnecessary.
+        self.encoder = AutoModel.from_pretrained(
+            self.backbone, revision=self.revision, add_pooling_layer=False,
+        )
         if self.encoder.config.hidden_size != metadata['hidden_size']:
             raise ValueError('Text encoder hidden size differs from label embedding size')
 
