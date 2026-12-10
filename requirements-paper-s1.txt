@@ -1,4 +1,5 @@
-# Separate environment, Python 3.11 or 3.12. Do not uv sync this into the old project.
+# Python 3.11 or 3.12; compatibility requirements for the notebook pip bootstrap.
+# Keep direct requirements aligned with the root pyproject.toml.
 # Core versions visible in the author's saved notebook output.
 torch==2.6.0
 transformers==4.52.4
