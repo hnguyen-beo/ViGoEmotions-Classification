@@ -26,10 +26,46 @@ Internet dùng để lấy CSV gốc từ GitHub và pretrained ViSoBERT.
 Trên Kaggle, dữ liệu và kết quả nằm trong `/kaggle/working/E1_paper_s1_workspace/`.
 Mỗi lần train dùng thư mục mới: `seed_42`, `seed_42_run_02`, ...
 
-## Chạy bằng script trong môi trường riêng
+## Chạy bằng script trong môi trường chung
 
-Không dùng `uv sync` hay `pip install -e .` cho môi trường này: `pyproject.toml`
-cũ dành cho E1/E2 hiện có, với phiên bản thư viện khác. Ví dụ từ thư mục repo:
+Project dùng chung một bộ cấu hình uv ở thư mục gốc cho E1 mới và các thí nghiệm
+E2/E3 dùng cùng nền tảng thư viện:
+
+- `pyproject.toml`: Python 3.11/3.12 và các thư viện trực tiếp dùng chung.
+- `uv.lock`: phiên bản đã khóa của cả thư viện trực tiếp và phụ thuộc gián tiếp,
+  được tạo bằng `uv lock` và cần commit lên Git.
+- `.python-version`: chọn Python 3.11 mặc định.
+
+Chạy các lệnh sau từ thư mục gốc repo. `uv sync` tạo môi trường chung ở `.venv/`.
+E2/E3 nên dùng cùng môi trường này, cùng dữ liệu và quy trình đánh giá khi so
+sánh với E1 mới. Khi cần thêm thư viện cho E2/E3, cập nhật cấu hình và lockfile
+chung; các cấu hình mô hình và kết quả thí nghiệm vẫn lưu riêng.
+
+Môi trường Python 3.13 cũ trên máy đã được lưu tại `.venv-legacy-20261210/`,
+kèm `requirements-backup.txt` để tham chiếu phiên bản. Đây là bản sao lưu;
+các script kích hoạt có thể còn chứa đường dẫn `.venv` cũ. Không commit các
+thư mục môi trường lên Git.
+
+```bash
+uv sync --locked
+uv run --locked python scripts/prepare_paper_s1.py
+uv run --locked python scripts/train_paper_s1.py --smoke-test
+uv run --locked python scripts/train_paper_s1.py
+```
+
+Sau khi chốt cấu hình:
+
+```bash
+uv run --locked python scripts/evaluate_paper_s1.py \
+  --run-dir artifacts/experiments/E1_paper_s1/seed_42
+```
+
+Các notebook Kaggle hiện vẫn tạo môi trường riêng và cài bằng
+`requirements-paper-s1.txt`, chưa đọc `uv.lock`. Hai file khai báo phải giữ
+cùng các yêu cầu thư viện trực tiếp; dùng các lệnh uv ở trên nếu cần cài đúng
+toàn bộ phiên bản trong lockfile.
+
+Hoặc tạo môi trường thủ công theo requirements như trước:
 
 ```bash
 uv venv --python 3.11 /tmp/vigo-paper-s1-env
@@ -135,7 +171,7 @@ quả được trình bày như thực nghiệm đầy đủ. Bộ kiểm thử 
 [tests/test_paper_s1.py](../../tests/test_paper_s1.py), chạy trong môi trường có dependencies:
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests -p test_paper_s1.py -v
+PYTHONPATH=src uv run --locked python -m unittest discover -s tests -p test_paper_s1.py -v
 ```
 
 Khi chọn E1 mới làm baseline chính, E2/E3 cần được chạy với cùng tiền xử lý,
