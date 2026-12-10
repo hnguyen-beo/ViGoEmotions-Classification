@@ -1,0 +1,28 @@
+{
+  "source_revision": "09b082d829920d08ab3c24535fbc730a5f377a14",
+  "rows_verified": {
+    "train": 16531,
+    "validation": 2066,
+    "test": 2067
+  },
+  "author_cell_15_and_pyvi_parity_all_rows": true,
+  "reference_workbook_csv_text_labels_and_ids_match": true,
+  "reference_workbook_numeric_ids_compared_as_integer_strings": true,
+  "prepared_jsonl_identical_between_current_and_reference_environments": true,
+  "project_tests_passed": 27,
+  "paper_s1_tests_in_reference_environment_passed": 7,
+  "notebooks_schema_and_code_syntax_passed": true,
+  "real_visobert_cpu_forward_backward_smoke": {
+    "passed": true,
+    "loss": 1.379243,
+    "batch_size": 2,
+    "max_length": 200,
+    "python": "3.11.17",
+    "torch": "2.6.0+cpu",
+    "transformers": "4.52.4",
+    "model_revision": "196a62afad9cbe4f52a54aabad828b13f0eec59a"
+  },
+  "full_12_epoch_training_executed": false,
+  "test_benchmark_executed": false,
+  "preexisting_files_hashes_unchanged": 51
+}

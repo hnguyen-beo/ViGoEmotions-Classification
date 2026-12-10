@@ -1,0 +1,38 @@
+{
+  "repository": "https://github.com/ricardo-tran/ViGoEmotions",
+  "revision": "09b082d829920d08ab3c24535fbc730a5f377a14",
+  "paper": "https://aclanthology.org/2026.eacl-long.129.pdf",
+  "notebook_path": "model/ViSoBERT.ipynb",
+  "notebook_sha256": "111222a9164928ae5590c7bfe2eb259b36cff9e1634a8ce88bd1c3fc6c3c828e",
+  "files": {
+    "patterns.json": {
+      "path": "model/docs/patterns.json",
+      "sha256": "96927d513d77aefa9e926f83719bb04202d0d424171ca87fa1e7d16b7a2f8af2",
+      "url": "https://raw.githubusercontent.com/ricardo-tran/ViGoEmotions/09b082d829920d08ab3c24535fbc730a5f377a14/model/docs/patterns.json"
+    },
+    "teencode4.txt": {
+      "path": "model/docs/teencode4.txt",
+      "sha256": "d03986db43059b4daca5e35e7c12d0de20ffbefc2f8402a993782d2e210da610",
+      "url": "https://raw.githubusercontent.com/ricardo-tran/ViGoEmotions/09b082d829920d08ab3c24535fbc730a5f377a14/model/docs/teencode4.txt"
+    },
+    "label_dict.json": {
+      "path": "model/docs/label_dict.json",
+      "sha256": "5015c6952d46df7fb1fafebedb9313bfff517e777fe3a80f2324a0f4bf0a371e",
+      "url": "https://raw.githubusercontent.com/ricardo-tran/ViGoEmotions/09b082d829920d08ab3c24535fbc730a5f377a14/model/docs/label_dict.json"
+    }
+  },
+  "corpus": {
+    "train.csv": {
+      "path": "corpus/train.csv",
+      "sha256": "9abcb2b7d9fadd9da043a3af43e8ee569f7099d87d20daf39a69e7e1a76c5624"
+    },
+    "val.csv": {
+      "path": "corpus/val.csv",
+      "sha256": "d3a473a65bf10d3d07423306a4324e94c9979d42d58f6a05cceb4cc1cc4fcab0"
+    },
+    "test.csv": {
+      "path": "corpus/test.csv",
+      "sha256": "620814a67ad5297cdcdac6369dbb223b4e95030b7b525d4466302f0288418e33"
+    }
+  }
+}
