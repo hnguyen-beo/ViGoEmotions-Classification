@@ -1,0 +1,101 @@
+{
+  "checked_at_utc": "2026-12-12T06:37:05.578984+00:00",
+  "artifact": "artifacts/label_embeddings/E2_paper_s1/descriptions_v1.pt",
+  "artifact_file_sha256": "5e33f917a1f131e8c1b7de24e3d18b32705c91cafa4ac77faedfe8e9c258fbb8",
+  "embeddings_sha256": "a90b7fdee6a99abf20c30d53a814a89c6925c10a47d1d0913f551ea0601e28de",
+  "shape": [
+    28,
+    768
+  ],
+  "dtype": "torch.float32",
+  "device": "cpu",
+  "requires_grad": false,
+  "label_names_in_row_order": [
+    "amusement",
+    "excitement",
+    "joy",
+    "love",
+    "desire",
+    "optimism",
+    "caring",
+    "pride",
+    "admiration",
+    "gratitude",
+    "relief",
+    "approval",
+    "realization",
+    "surprise",
+    "curiosity",
+    "confusion",
+    "fear",
+    "nervousness",
+    "remorse",
+    "embarrassment",
+    "disappointment",
+    "sadness",
+    "grief",
+    "disgust",
+    "anger",
+    "annoyance",
+    "disapproval",
+    "neutral"
+  ],
+  "mapping_matches": true,
+  "description_rows_match": true,
+  "input_hash_checks": {
+    "config_sha256": true,
+    "mapping_sha256": true,
+    "descriptions_sha256": true,
+    "sources_sha256": true
+  },
+  "code_hash_checks": {
+    "src/vigoemotions_classifications/paper_s1/label_embeddings.py": true,
+    "scripts/build_label_embeddings_paper_s1.py": true,
+    "src/vigoemotions_classifications/paper_s1/preprocessing.py": true,
+    "src/vigoemotions_classifications/paper_s1/trainer.py": true,
+    "src/vigoemotions_classifications/preprocessing.py": true,
+    "pyproject.toml": true,
+    "uv.lock": true,
+    "requirements-paper-s1.txt": true
+  },
+  "normalized_and_segmented_text_hashes_match_csv_review": true,
+  "finite": true,
+  "zero_vectors": 0,
+  "duplicate_vectors": 0,
+  "token_lengths_min_max": [
+    27,
+    40
+  ],
+  "truncated_labels": [],
+  "weights_only_cpu_reload_passed": true,
+  "swapped_label_ids_rejected": true,
+  "modified_tensor_rejected": true,
+  "independent_rebuild_bitwise_equal": true,
+  "model_revision": "196a62afad9cbe4f52a54aabad828b13f0eec59a",
+  "pooling": "pooler_output",
+  "seed": 42,
+  "loading_info": {
+    "missing_keys": [
+      "pooler.dense.bias",
+      "pooler.dense.weight"
+    ],
+    "unexpected_keys": [
+      "lm_head.bias",
+      "lm_head.dense.bias",
+      "lm_head.dense.weight",
+      "lm_head.layer_norm.bias",
+      "lm_head.layer_norm.weight"
+    ],
+    "mismatched_keys": [],
+    "error_msgs": []
+  },
+  "initial_build_seconds": 14.20295182099926,
+  "independent_rebuild_seconds": 12.855906274999143,
+  "unit_tests": {
+    "command": "PYTHONPATH=src .venv/bin/python -B -m unittest discover -s tests -v",
+    "passed": 16,
+    "embedding_tests": 9,
+    "existing_e1_tests": 7
+  },
+  "scope": "Description encoding and artifact consistency only; no classifier training or split-example evaluation."
+}

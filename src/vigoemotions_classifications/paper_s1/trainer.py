@@ -1,7 +1,9 @@
 """Paper training schedule and fixed-threshold evaluation, isolated from old E1."""
 import importlib.metadata
 import json
+import platform
 import random
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -63,6 +65,8 @@ def run_epoch(model, loader, criterion, device, *, optimizer=None, scheduler=Non
                            attention_mask=batch['attention_mask'].to(device))
             if logits.shape != labels.shape:
                 raise ValueError('Model logits and multi-hot labels have different shapes')
+            if not torch.isfinite(logits).all():
+                raise ValueError('Non-finite logits')
             loss = criterion(logits, labels)
             if not torch.isfinite(loss):
                 raise ValueError('Non-finite loss')
@@ -109,8 +113,60 @@ def record_environment(out):
     files += list((ROOT / 'scripts').glob('*paper_s1.py'))
     files += [ROOT / 'src/vigoemotions_classifications/evaluation.py',
               ROOT / 'src/vigoemotions_classifications/preprocessing.py',
-              ROOT / 'configs/e1_paper_s1.json', ROOT / 'requirements-paper-s1.txt']
-    write_json(out / 'code_sha256.json', {str(p.relative_to(ROOT)): sha256_file(p) for p in files})
+              ROOT / 'requirements-paper-s1.txt']
+    files += list((ROOT / 'configs').glob('*paper_s1.json'))
+    files += [ROOT / name for name in ('pyproject.toml', 'uv.lock', '.python-version')]
+    write_json(out / 'code_sha256.json', {str(p.relative_to(ROOT)): sha256_file(p)
+                                         for p in files if p.is_file()})
+    write_json(out / 'environment.json', {'python': platform.python_version(),
+               'platform': platform.platform(), 'torch': torch.__version__,
+               'cuda_runtime': torch.version.cuda})
+    for name in ('pyproject.toml', 'uv.lock', '.python-version'):
+        if (ROOT / name).is_file():
+            shutil.copyfile(ROOT / name, out / name)
+
+
+def _semantic_inputs(model, config, mapping):
+    """Check the frozen buffer and all sources before creating a run directory."""
+    from .label_embeddings import load_label_embeddings, tensor_sha256
+
+    if model.label_mapping != mapping:
+        raise ValueError('Semantic model mapping differs from training mapping')
+    for key in ('backbone', 'model_revision', 'num_labels', 'max_length',
+                'head_dropout', 'hidden_dropout_prob', 'attention_probs_dropout_prob'):
+        if config[key] != model.model_config[key]:
+            raise ValueError(f'Semantic model and training config differ: {key}')
+    for key in ('projection_dim', 'initial_scale'):
+        value = config.get(key)
+        if value is not None and value != model.model_config[key]:
+            raise ValueError(f'Semantic model and training config differ: {key}')
+    paths = {'embeddings_path': model.embedding_artifact_path,
+             'descriptions_path': model.embedding_descriptions_path,
+             'sources_path': model.embedding_sources_path}
+    if any(path is None for path in paths.values()):
+        raise ValueError('E2 training requires embedding, description CSV and source paths')
+    artifact = load_label_embeddings(paths['embeddings_path'], mapping=mapping, config=config,
+                                     descriptions_path=paths['descriptions_path'])
+    metadata = artifact['metadata']
+    if (metadata != model.embedding_metadata
+            or sha256_file(paths['embeddings_path']) != model.embedding_artifact_sha256
+            or sha256_file(paths['sources_path']) != metadata['sources_sha256']
+            or config.get('descriptions_version', metadata['descriptions_version'])
+            != metadata['descriptions_version']):
+        raise ValueError('Semantic input provenance differs from model initialization')
+    if (model.head.label_embeddings.requires_grad or model.head.label_embeddings.grad is not None
+            or tensor_sha256(model.head.label_embeddings) != metadata['embeddings_sha256']):
+        raise ValueError('Frozen label embedding buffer differs from its source')
+    saved_paths = {'embeddings_path': 'label_embeddings.pt',
+                   'descriptions_path': 'label_descriptions.csv',
+                   'sources_path': 'label_description_sources.md'}
+    provenance = {'artifact_sha256': model.embedding_artifact_sha256,
+                  'metadata': metadata, 'source_paths': {k: str(p) for k, p in paths.items()},
+                  'run_paths': saved_paths, 'encoder_loading_info': model.encoder_loading_info}
+    return {**config, 'model_type': 'label_semantic',
+            'projection_dim': model.head.projection_dim,
+            'initial_scale': model.model_config['initial_scale'],
+            'descriptions_version': metadata['descriptions_version'], **saved_paths}, paths, provenance
 
 
 def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_manifest=None):
@@ -119,6 +175,18 @@ def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_ma
         raise FileExistsError(f'Choose a new/empty run directory: {out}')
     if config['threshold'] != 0.5 or config['epochs'] < 1 or config['warmup_epochs'] != 1:
         raise ValueError('Paper protocol: threshold=0.5, one warmup epoch, positive epoch count')
+    model_type = getattr(model, 'model_type', 'linear')
+    if config.get('model_type', model_type) != model_type:
+        raise ValueError('Configured model_type differs from the training model')
+    saved_config = {**config, 'model_type': model_type}
+    semantic_paths = provenance = None
+    if model_type == 'label_semantic':
+        saved_config, semantic_paths, provenance = _semantic_inputs(model, config, mapping)
+    source_config = None
+    if config.get('source_config_path'):
+        source_config = Path(config['source_config_path'])
+        if sha256_file(source_config) != config['source_config_sha256']:
+            raise ValueError('Source config changed after loading')
     device = torch.device(config.get('device', 'cuda' if torch.cuda.is_available() else 'cpu'))
     model.to(device)
     pos_weight = make_pos_weight(train_loader.dataset.labels).to(device)
@@ -128,7 +196,7 @@ def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_ma
                               num_warmup_steps=len(train_loader),
                               num_training_steps=len(train_loader) * config['epochs'])
     out.mkdir(parents=True, exist_ok=True)
-    write_json(out / 'config.json', {**config, 'device': str(device),
+    write_json(out / 'config.json', {**saved_config, 'device': str(device),
                'loss': 'BCEWithLogitsLoss(pos_weight=(N-n_i)/n_i)',
                'selection': 'validation_macro_f1', 'early_stopping': False,
                'tokenizer_use_fast': False, 'pooling': 'pooler_output',
@@ -138,7 +206,17 @@ def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_ma
     write_json(out / 'thresholds.json', {'threshold': .5, 'strategy': 'fixed_author_protocol', 'tuned': False})
     if data_manifest is not None:
         write_json(out / 'data_manifest.json', data_manifest)
+    if semantic_paths is not None:
+        for key, source in semantic_paths.items():
+            shutil.copyfile(source, out / saved_config[key])
+        write_json(out / 'embedding_provenance.json', provenance)
+    if source_config is not None:
+        shutil.copyfile(source_config, out / 'source_config.json')
     record_environment(out)
+    write_json(out / 'model_summary.json', {'model_type': model_type,
+               'parameters': sum(p.numel() for p in model.parameters()),
+               'trainable_parameters': sum(p.numel() for p in model.parameters() if p.requires_grad),
+               'buffers': sum(b.numel() for b in model.buffers())})
     best, best_epoch, history = -1., None, []
     start = time.monotonic()
     for epoch in range(1, config['epochs'] + 1):
@@ -160,6 +238,10 @@ def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_ma
             best, best_epoch = metrics['macro_f1'], epoch
             torch.save(model.state_dict(), out / 'best_model.pt')
     model.load_state_dict(torch.load(out / 'best_model.pt', map_location=device, weights_only=True))
+    if provenance is not None:
+        from .label_embeddings import tensor_sha256
+        if tensor_sha256(model.head.label_embeddings) != provenance['metadata']['embeddings_sha256']:
+            raise ValueError('Checkpoint changed the frozen label embeddings')
     loss, targets, probabilities, ids = run_epoch(model, val_loader, criterion, device)
     metrics = save_evaluation(out, 'validation', loss, targets, probabilities, ids, mapping, best_epoch)
     write_json(out / 'runtime.json', {'seconds': time.monotonic() - start, 'device': str(device),
@@ -171,7 +253,7 @@ def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_ma
 def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_files_only=False):
     """Evaluate test with the selected checkpoint and saved protocol, without retraining."""
     from .dataset import build_loaders
-    from .model import PaperScenario1Model
+    from .model import build_model
 
     run = Path(run_dir)
     config = json.loads((run / 'config.json').read_text(encoding='utf-8'))
@@ -187,8 +269,25 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
     if out.exists() and any(out.iterdir()):
         raise FileExistsError(f'Choose a new/empty test output directory: {out}')
     loaders = build_loaders(data_dir, config, splits=('test',), local_files_only=local_files_only)
-    model = PaperScenario1Model(config, local_files_only=local_files_only).to(device)
-    model.load_state_dict(torch.load(run / 'best_model.pt', map_location=device, weights_only=True))
+    semantic = config.get('model_type', 'linear') == 'label_semantic'
+    provenance = None
+    if semantic:
+        provenance = json.loads((run / 'embedding_provenance.json').read_text(encoding='utf-8'))
+        if (sha256_file(run / config['embeddings_path']) != provenance['artifact_sha256']
+                or {key: config[key] for key in provenance['run_paths']} != provenance['run_paths']):
+            raise ValueError('Saved embedding artifact/provenance differs from the training run')
+    model = build_model(config, mapping=mapping, base_dir=run,
+                        local_files_only=local_files_only).to(device)
+    state = torch.load(run / 'best_model.pt', map_location='cpu', weights_only=True)
+    if semantic:
+        from .label_embeddings import tensor_sha256
+        embeddings = state.get('head.label_embeddings')
+        if (model.embedding_metadata != provenance['metadata']
+                or not isinstance(embeddings, torch.Tensor) or embeddings.dtype != torch.float32
+                or tensor_sha256(embeddings) != provenance['metadata']['embeddings_sha256']):
+            raise ValueError('Checkpoint label embeddings differ from the training provenance')
+    model.load_state_dict(state)
+    del state
     weights = json.loads((run / 'pos_weight.json').read_text(encoding='utf-8'))['values']
     criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(weights, dtype=torch.float64, device=device))
     selected = json.loads((run / 'validation_metrics.json').read_text(encoding='utf-8'))
@@ -196,5 +295,9 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
     out.mkdir(parents=True, exist_ok=True)
     write_json(out / 'checkpoint.json', {'path': str((run / 'best_model.pt').resolve()),
                'sha256': sha256_file(run / 'best_model.pt'), 'threshold': .5,
-               'selected_on': 'validation', 'test_data_sha256': manifest['files_sha256']['test.jsonl']})
+               'selected_on': 'validation', 'test_data_sha256': manifest['files_sha256']['test.jsonl'],
+               'model_type': config.get('model_type', 'linear'),
+               **({'embedding_artifact_sha256': provenance['artifact_sha256'],
+                   'embeddings_sha256': provenance['metadata']['embeddings_sha256']}
+                  if provenance is not None else {})})
     return save_evaluation(out, 'test', loss, y, p, ids, mapping, selected['best_epoch'])

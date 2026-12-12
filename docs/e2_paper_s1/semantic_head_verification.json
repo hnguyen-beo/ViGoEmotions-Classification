@@ -1,0 +1,132 @@
+{
+  "checked_at_utc": "2026-12-12T07:25:21.855729+00:00",
+  "scope": "One train-only forward/backward/AdamW step and temporary checkpoint roundtrip; not a full E2 experiment.",
+  "config": {
+    "experiment": "E2_paper_s1_smoke",
+    "backbone": "uitnlp/visobert",
+    "model_revision": "196a62afad9cbe4f52a54aabad828b13f0eec59a",
+    "reference_revision": "09b082d829920d08ab3c24535fbc730a5f377a14",
+    "seed": 42,
+    "num_labels": 28,
+    "max_length": 200,
+    "batch_size": 2,
+    "epochs": 12,
+    "lr": 5e-05,
+    "weight_decay": 0.01,
+    "head_dropout": 0.2,
+    "hidden_dropout_prob": 0.1,
+    "attention_probs_dropout_prob": 0.1,
+    "warmup_epochs": 1,
+    "max_grad_norm": 1.0,
+    "threshold": 0.5,
+    "num_workers": 0
+  },
+  "model_config": {
+    "experiment": "E2_paper_s1_smoke",
+    "backbone": "uitnlp/visobert",
+    "model_revision": "196a62afad9cbe4f52a54aabad828b13f0eec59a",
+    "reference_revision": "09b082d829920d08ab3c24535fbc730a5f377a14",
+    "seed": 42,
+    "num_labels": 28,
+    "max_length": 200,
+    "batch_size": 2,
+    "epochs": 12,
+    "lr": 5e-05,
+    "weight_decay": 0.01,
+    "head_dropout": 0.2,
+    "hidden_dropout_prob": 0.1,
+    "attention_probs_dropout_prob": 0.1,
+    "warmup_epochs": 1,
+    "max_grad_norm": 1.0,
+    "threshold": 0.5,
+    "num_workers": 0,
+    "model_type": "label_semantic",
+    "projection_dim": 768,
+    "initial_scale": 10.0
+  },
+  "device": "cpu",
+  "train_sample_ids": [
+    "3630",
+    "tik014097"
+  ],
+  "train_sha256": "625ba0df4e5813403053466411104fcee16a4d201cde3790c479aba6909286d4",
+  "train_hash_matches_manifest": true,
+  "logits_shape": [
+    2,
+    28
+  ],
+  "loss": 1.2076240557112865,
+  "loss_name": "BCEWithLogitsLoss with train-only pos_weight",
+  "gradients": {
+    "backbone": {
+      "parameter_tensors": 199,
+      "all_gradients_present_and_finite": true,
+      "nonzero_gradient_tensors": 199,
+      "gradient_l2_norm_before_clipping": 5.673602327245454
+    },
+    "text_projection": {
+      "parameter_tensors": 1,
+      "all_gradients_present_and_finite": true,
+      "nonzero_gradient_tensors": 1,
+      "gradient_l2_norm_before_clipping": 3.018322229385376
+    },
+    "label_projection": {
+      "parameter_tensors": 1,
+      "all_gradients_present_and_finite": true,
+      "nonzero_gradient_tensors": 1,
+      "gradient_l2_norm_before_clipping": 3.0440549850463867
+    },
+    "log_scale": {
+      "parameter_tensors": 1,
+      "all_gradients_present_and_finite": true,
+      "nonzero_gradient_tensors": 1,
+      "gradient_l2_norm_before_clipping": 0.02316616289317608
+    },
+    "bias": {
+      "parameter_tensors": 1,
+      "all_gradients_present_and_finite": true,
+      "nonzero_gradient_tensors": 1,
+      "gradient_l2_norm_before_clipping": 0.27327412366867065
+    }
+  },
+  "probe_max_abs_parameter_changes": {
+    "bert.encoder.layer.0.attention.self.query.weight": 5.005300045013428e-05,
+    "bert.pooler.dense.weight": 5.0045549869537354e-05,
+    "head.text_projection.weight": 5.001947283744812e-05,
+    "head.label_projection.weight": 5.001947283744812e-05,
+    "head.log_scale": 5.125999450683594e-05,
+    "head.bias": 4.999998782295734e-05
+  },
+  "e_is_buffer": true,
+  "e_in_optimizer": false,
+  "e_requires_grad": false,
+  "e_grad_is_none": true,
+  "e_bitwise_unchanged_after_optimizer_step": true,
+  "embedding_artifact_sha256_before_and_after": "5e33f917a1f131e8c1b7de24e3d18b32705c91cafa4ac77faedfe8e9c258fbb8",
+  "e_sha256_before_and_after": "a90b7fdee6a99abf20c30d53a814a89c6925c10a47d1d0913f551ea0601e28de",
+  "positive_scale_after_step": 9.99948787689209,
+  "checkpoint_contains_e": true,
+  "checkpoint_restores_e_and_logits_exactly": true,
+  "encoder_loading_info": {
+    "missing_keys": [
+      "pooler.dense.bias",
+      "pooler.dense.weight"
+    ],
+    "unexpected_keys": [
+      "lm_head.bias",
+      "lm_head.dense.bias",
+      "lm_head.dense.weight",
+      "lm_head.layer_norm.bias",
+      "lm_head.layer_norm.weight"
+    ],
+    "mismatched_keys": [],
+    "error_msgs": []
+  },
+  "code_sha256": {
+    "scripts/check_label_semantic_paper_s1.py": "858176b71a7d42879f0ecaa45d34ad012585661f94c5dd8e0a91530ad872efb7",
+    "src/vigoemotions_classifications/paper_s1/label_semantic.py": "a4c46275350d1cdfccb7ab0b7f18227d7ebc819e015e6ab2ba6a82131b61da89",
+    "src/vigoemotions_classifications/paper_s1/label_embeddings.py": "828c043723e7450b45d6c270f0ac0e8447d7fed4cb6e1fe3b916d51a3216d02e",
+    "src/vigoemotions_classifications/paper_s1/dataset.py": "ff3bbfa3900e4e6b689be5bf4e841f618005a46a874f03159301df5e3f700e0d",
+    "src/vigoemotions_classifications/paper_s1/trainer.py": "82506acd7cffeeca13fed1523c20ad65d9c9e6e4f06ba9d1ab63e1623b96a1d1"
+  }
+}
