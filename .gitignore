@@ -1,0 +1,10 @@
+.venv/
+.venv-legacy-*/
+__pycache__/
+*.pyc
+
+/artifacts/
+/data/processed_paper_s1/
+/docs/paper_s1/label_dict.json
+/docs/paper_s1/patterns.json
+/docs/paper_s1/teencode4.txt

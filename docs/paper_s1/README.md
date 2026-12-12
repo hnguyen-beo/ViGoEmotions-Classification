@@ -6,25 +6,48 @@ Các file E1/E2 cũ và kết quả cũ được giữ nguyên.
 
 ## Chạy trên Kaggle
 
-1. Đưa các file mới lên repo của bạn hoặc gắn source mới vào Kaggle bằng Dataset.
-   Notebook tự clone nhánh `main` nếu không tìm thấy source ở thư mục hiện tại.
-   Nếu source chưa được đưa lên GitHub, bản clone sẽ chưa có các script mới.
-2. Bật Internet và GPU. Môi trường huấn luyện dùng Python 3.11/3.12;
-   nếu kernel mới hơn, notebook tự lấy Python 3.11 bằng `uv`.
-3. Mở [notebook huấn luyện](../../notebooks/03a_training_baseline_paper_s1.ipynb).
-   Notebook tự tạo môi trường huấn luyện riêng ở `/kaggle/working/.venv_paper_s1`,
-   cài `requirements-paper-s1.txt`, chuẩn bị dữ liệu nếu chưa có, chạy smoke test
-   rồi huấn luyện 12 epoch. Kernel hiển thị notebook giữ môi trường ban đầu.
-4. Khi đã chốt cấu hình bằng validation, đặt `EVALUATE_TEST = True` ở cell cuối.
+1. Đưa code mới lên nhánh `main` của repo. Notebook clone source từ GitHub
+   vào `/tmp/E1_paper_s1_workspace/source`; môi trường Python cũng nằm trong `/tmp`,
+   nên không được đóng gói vào Output.
+2. Mở [notebook huấn luyện](../../notebooks/03a_training_baseline_paper_s1.ipynb),
+   bật Internet và GPU, dùng **Add Input** để gắn Dataset chung của nhóm.
+3. Sửa `DATA_DIR` ở mục 1 tới thư mục chứa trực tiếp 5 file đã chuẩn bị.
+   Chỉnh `SEED`, `NUM_WORKERS` nếu cần, rồi chạy lần lượt các cell.
+   Notebook tạo môi trường Python 3.11 bằng `uv`, cài thư viện rồi train 12 epoch.
+4. Khi đã chốt cấu hình bằng validation, đặt `EVALUATE_TEST = True` ở mục 5.
    Kết quả test lưu trong `run_dir/test_evaluation/`.
 
 Nếu chỉ muốn chuẩn bị dữ liệu, dùng
 [notebook tiền xử lý](../../notebooks/02_preprocessing_paper_s1.ipynb).
-Không cần gắn Dataset JSONL của E1 cũ; không cần Hugging Face token.
-Internet dùng để lấy CSV gốc từ GitHub và pretrained ViSoBERT.
+Notebook 02 chạy độc lập trên Kaggle với CPU và Internet, không cần clone repo
+hay gắn Input. Chấp nhận điều kiện truy cập tại
+[uitnlp/vigoemotions](https://huggingface.co/datasets/uitnlp/vigoemotions), rồi tạo
+Kaggle Secret tên `HF_TOKEN` có quyền đọc dataset và bật quyền truy cập secret
+cho notebook. Trên máy cá nhân, dùng biến môi trường `HF_TOKEN`.
+Notebook tải ba CSV từ HF tại revision cố định, đối chiếu SHA256 với CSV gốc,
+tải ba từ điển từ commit tác giả và xuất JSONL + mapping + manifest tương thích
+với notebook 03a. Không lưu token vào file đầu ra.
 
-Trên Kaggle, dữ liệu và kết quả nằm trong `/kaggle/working/E1_paper_s1_workspace/`.
-Mỗi lần train dùng thư mục mới: `seed_42`, `seed_42_run_02`, ...
+Để các thành viên chạy riêng với cùng dữ liệu, tạo một Kaggle Dataset chứa đúng
+5 file: `train.jsonl`, `validation.jsonl`, `test.jsonl`, `label_mapping.json`,
+`manifest.json` từ `data/processed_paper_s1`. Dataset private cần cấp quyền cho
+từng thành viên ở phần Sharing của Dataset. Cả nhóm thống nhất cùng phiên bản
+Dataset và mỗi người dùng **Add Input** để gắn vào notebook 03a của mình.
+Cũng có thể gắn trực tiếp Output đã lưu của notebook 02.
+
+Notebook 03a đọc trực tiếp `DATA_DIR` trong Input, không cần copy sang working.
+Đặt đường dẫn filesystem, không phải URL Dataset; ví dụ:
+`DATA_DIR = Path("/kaggle/input/ten-dataset-cua-nhom")`.
+Nếu 5 file nằm trong thư mục con, thêm thư mục con vào đường dẫn này.
+Notebook không tự dò Dataset, không tiền xử lý lại và không chạy smoke test.
+Script train vẫn kiểm tra SHA256 của dữ liệu trước khi tải mô hình.
+Để tạo lại dữ liệu, chạy notebook 02 hoặc `scripts/prepare_paper_s1.py` riêng.
+Để chạy local, dùng các script ở phần tiếp theo.
+
+Trên Kaggle, kết quả nằm trong `/kaggle/working/artifacts/experiments/E1_paper_s1/`.
+Thư mục mỗi lần chạy có seed và thời gian, ví dụ `seed_42_20261211_120000`.
+Repo clone và môi trường `.venv` nằm trong `/tmp/E1_paper_s1_workspace/`,
+ngoài thư mục Output; chỉ lưu các artifact của thí nghiệm vào `/kaggle/working`.
 
 ## Chạy bằng script trong môi trường chung
 
@@ -60,10 +83,11 @@ uv run --locked python scripts/evaluate_paper_s1.py \
   --run-dir artifacts/experiments/E1_paper_s1/seed_42
 ```
 
-Các notebook Kaggle hiện vẫn tạo môi trường riêng và cài bằng
+Notebook huấn luyện Kaggle hiện vẫn tạo môi trường riêng và cài bằng
 `requirements-paper-s1.txt`, chưa đọc `uv.lock`. Hai file khai báo phải giữ
 cùng các yêu cầu thư viện trực tiếp; dùng các lệnh uv ở trên nếu cần cài đúng
-toàn bộ phiên bản trong lockfile.
+toàn bộ phiên bản trong lockfile. Notebook 02 cài riêng các thư viện tiền xử lý
+trong kernel hiện tại, không cài PyTorch hoặc Transformers.
 
 Hoặc tạo môi trường thủ công theo requirements như trước:
 
@@ -128,7 +152,9 @@ chiếu, không phải kết quả của lần chạy mới.
 Ba file từ điển trong thư mục này là byte gốc tại cùng commit notebook:
 `patterns.json`, `teencode4.txt`, `label_dict.json`. Nguồn và SHA256 nằm trong
 [sources.json](sources.json). `emojis.json` không tham gia chuyển đổi ở Scenario 1.
-CSV lấy từ `corpus/` tại commit cố định; không sử dụng JSONL đã loại trùng của E1 cũ.
+Script chuẩn bị dữ liệu lấy CSV từ `corpus/` tại commit cố định; notebook 02 lấy
+CSV từ Hugging Face và kiểm tra cùng SHA256. Notebook 03a dùng JSONL đã chuẩn bị
+trong Dataset chung, không sử dụng JSONL đã loại trùng của E1 cũ.
 
 ## Những điểm được làm rõ khi tái lập
 
