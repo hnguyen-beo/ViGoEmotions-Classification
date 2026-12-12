@@ -6,8 +6,10 @@ Tài liệu này đặc tả E2 để triển khai tiếp trên baseline `E1_pap
 Các giá trị của lượt chạy đầu được xác định bên dưới. Bộ mô tả
 [`descriptions_v1`](../../data/label_descriptions.csv) đã chốt ngày 12/12/2026;
 đã có module tạo embedding, artifact E đã xác minh, semantic head và các bộ
-kiểm thử. Bước 5 đã tích hợp cấu hình, trainer và evaluator E2; chưa chạy thực
-nghiệm đủ 12 epoch. Notebook Kaggle đã có để điều phối train/evaluate.
+kiểm thử. Bước 5 đã tích hợp cấu hình, trainer và evaluator E2. Lượt chạy Kaggle
+seed 42 đã hoàn tất 12 epoch, chọn checkpoint epoch 10 bằng validation;
+Macro-F1 0,617531 và Micro-F1 0,627536. Chưa đánh giá test. Xem
+[so sánh E2 mới, E2 cũ và E1 mới](results_comparison_20261212.md).
 Nguồn, nhật ký biên tập và kết quả
 kiểm tra CSV nằm trong [nguồn mô tả nhãn](label_description_sources.md).
 
@@ -150,11 +152,12 @@ Train chỉ đọc train/validation. Chỉ chạy dự đoán và tính metrics 
 chốt cấu hình bằng validation; việc kiểm tra hash manifest không dùng kết quả
 test để lựa chọn mô hình. Không chọn epoch, mô tả, pooling hoặc scale theo test.
 
-E1 mới có validation Macro-F1 0,615776 và Micro-F1 0,630094 theo output
-[notebook 03a](../../notebooks/03a_training_baseline_paper_s1.ipynb), best epoch 12.
-Đây là mốc quan sát của một seed; xem
-[phạm vi xác minh run](../paper_s1/baseline_comparison_20261211.md) trước khi
-báo cáo so sánh. Cần lưu đủ checkpoint, predictions và metadata run Kaggle.
+E1 mới trong [notebook 03a](../../notebooks/03a_training_baseline_paper_s1.ipynb)
+và artifacts hiện tại, run `seed_42_20261211_110723`, có validation Macro-F1
+0,616424 và Micro-F1 0,630008, best epoch 12. Mốc 0,615776 / 0,630094 trong
+[báo cáo trước](../paper_s1/baseline_comparison_20261211.md) thuộc lượt notebook
+trước đó. [So sánh ngày 12/12](results_comparison_20261212.md) dùng run E1 hiện
+có và ghi rõ phạm vi xác minh E2; cần lưu đủ artifacts Kaggle.
 
 ## 4. Tạo và quản lý embedding nhãn
 
@@ -294,7 +297,8 @@ bản sao `pyproject.toml`, `uv.lock`, `.python-version`.
 
 Mở [notebook E2](../../notebooks/03b_training_semantic_paper_s1.ipynb), bật
 Internet và GPU. Đưa các file E2 mới lên nhánh GitHub được chọn ở `REPO_REF`
-trước khi chạy; notebook kiểm tra source cần thiết sau khi clone.
+trước khi chạy. Notebook clone source một lần và dùng lại khi chạy lại cell;
+nếu cần lấy code mới hoặc đổi nhánh/tag, khởi động phiên Kaggle mới.
 
 Dùng **Add Input** để gắn Dataset E1 chứa trực tiếp 5 file dữ liệu đã chuẩn bị:
 `train.jsonl`, `validation.jsonl`, `test.jsonl`, `label_mapping.json`,
@@ -305,9 +309,10 @@ một lần vào Kaggle Dataset rồi dùng lại giữa các seed. Có thể đ
 cùng Dataset dữ liệu hoặc một Dataset riêng, miễn `EMBEDDINGS_PATH` trỏ đúng.
 
 Sửa `DATA_DIR` và `EMBEDDINGS_PATH` ở mục 1 của notebook theo đường dẫn Input
-thực tế. Có thể đổi `SEED`, `NUM_WORKERS` và nhánh/tag `REPO_REF`. Notebook kiểm
-tra đủ Input, SHA256 artifact v1 theo báo cáo xác minh, mapping, manifest,
-mô tả, nguồn và GPU trước khi train. Không tạo lại embedding hoặc dữ liệu.
+thực tế. Có thể đổi `SEED`, `NUM_WORKERS` và nhánh/tag `REPO_REF`. Mục 3 kiểm
+tra SHA256 artifact v1 theo báo cáo xác minh và GPU. Trainer ở mục 4 kiểm tra
+manifest, mapping, mô tả và nguồn bằng pipeline chung, trước vòng lặp huấn luyện.
+Notebook không tạo lại embedding hoặc dữ liệu.
 
 Source, môi trường Python 3.11, thư viện và cache nằm trong
 `/tmp/E2_paper_s1_workspace/`; cài bằng `uv sync --locked` từ `uv.lock` chung.
@@ -378,6 +383,13 @@ Smoke test qua CLI E2 với ViSoBERT thật, artifact v1 và một batch train 2
 trên CPU cũng đạt (`loss=1.207624`), không tạo run và không đánh giá test.
 Đây là xác minh tích hợp, chưa phải thực nghiệm E2 đủ 12 epoch.
 
+Lượt Kaggle đủ 12 epoch đã hoàn tất ngày 12/12/2026, run
+`seed_42_20261212_081511_573711`: validation Macro-F1 **61,75%**, Micro-F1
+**62,75%**, best epoch **10**. E2 hơn E1 hiện tại khoảng **0,11 điểm Macro-F1**,
+nhưng Micro-F1, precision và subset accuracy thấp hơn. Đây là một seed,
+chưa chứng minh E2 vượt E1 ổn định. Kết quả, nguồn và giới hạn đối chiếu nằm
+trong [báo cáo so sánh](results_comparison_20261212.md).
+
 ## 6. Tiêu chí kiểm tra khi triển khai
 
 - Mapping của CSV, E, dataset và đầu ra model trùng nhau; dữ liệu lệch bị từ chối.
@@ -425,7 +437,8 @@ Kết quả của lần kiểm tra hiện tại nằm trong
   state_dict khôi phục chính xác cả E và logits ở chế độ eval.
 
 Checkpoint smoke được xóa sau kiểm tra; không lưu nó làm checkpoint E2 để đánh
-giá thực nghiệm. Chưa có metrics validation/test hoặc kết luận E2 tốt hơn E1.
+giá thực nghiệm. Báo cáo smoke không phải nguồn metrics validation/test;
+kết quả validation của lượt Kaggle nằm trong báo cáo so sánh nêu trên.
 
 So sánh chính gồm Macro-F1, Micro-F1, weighted F1, precision/recall, F1 từng nhãn,
 subset accuracy và Hamming loss; ghi thời gian và số tham số. Ưu tiên thêm nhiều
@@ -441,7 +454,9 @@ kết quả; một run E2 tốt hơn E1 chưa đủ quy mọi cải thiện cho 
 CSV đã đủ 28 nhãn, không trùng sau chuẩn hóa/PyVi và có độ dài 27–40 token
 gồm token đặc biệt với tokenizer đã pin; chi tiết và SHA256 ở tài liệu nguồn.
 Bước 5 đã hoàn tất cấu hình E2 và tích hợp trainer/evaluator theo mục 5.
-Notebook điều phối Kaggle đã có; tiếp theo là chạy thực nghiệm đủ 12 epoch để
-chọn checkpoint bằng validation. Chưa có checkpoint hoặc metrics E2 đầy đủ.
+Notebook điều phối Kaggle đã chạy đủ 12 epoch và có metrics validation.
+Tiếp theo là lưu trọn artifacts E2, đối chiếu manifest/provenance với E1 và
+đánh giá thêm nhiều seed. Chỉ đánh giá test sau khi chốt cấu hình bằng
+validation; hiện cell test vẫn tắt và artifacts E2 chưa có trong workspace local.
 Các lựa chọn thay pooling hoặc tìm siêu tham số ngoài lượt đầu phải được ghi
 thành thực nghiệm bổ sung trước khi đánh giá test.
