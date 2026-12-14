@@ -1,6 +1,7 @@
 """Paper training schedule and fixed-threshold evaluation, isolated from old E1."""
 import importlib.metadata
 import json
+import math
 import platform
 import random
 import shutil
@@ -144,7 +145,7 @@ def _semantic_inputs(model, config, mapping):
              'descriptions_path': model.embedding_descriptions_path,
              'sources_path': model.embedding_sources_path}
     if any(path is None for path in paths.values()):
-        raise ValueError('E2 training requires embedding, description CSV and source paths')
+        raise ValueError('Semantic training requires embedding, description CSV and source paths')
     artifact = load_label_embeddings(paths['embeddings_path'], mapping=mapping, config=config,
                                      descriptions_path=paths['descriptions_path'])
     metadata = artifact['metadata']
@@ -163,10 +164,85 @@ def _semantic_inputs(model, config, mapping):
     provenance = {'artifact_sha256': model.embedding_artifact_sha256,
                   'metadata': metadata, 'source_paths': {k: str(p) for k, p in paths.items()},
                   'run_paths': saved_paths, 'encoder_loading_info': model.encoder_loading_info}
-    return {**config, 'model_type': 'label_semantic',
+    return {**config, 'model_type': model.model_type,
             'projection_dim': model.head.projection_dim,
             'initial_scale': model.model_config['initial_scale'],
             'descriptions_version': metadata['descriptions_version'], **saved_paths}, paths, provenance
+
+
+def _check_correlation_buffers(correlation, alpha, metadata, expected_alpha):
+    """Check exact frozen state both in a live model and before loading a checkpoint."""
+    from .label_embeddings import tensor_sha256
+
+    if (type(expected_alpha) not in (int, float) or not math.isfinite(expected_alpha)
+            or not 0 <= expected_alpha <= 1):
+        raise ValueError('correlation_alpha must be a finite number in [0, 1]')
+    size = metadata['num_labels']
+    if (not isinstance(correlation, torch.Tensor) or correlation.dtype != torch.float32
+            or correlation.shape != (size, size) or correlation.requires_grad
+            or correlation.grad is not None
+            or tensor_sha256(correlation) != metadata['normalized_sha256']):
+        raise ValueError('Frozen label correlation buffer differs from the training provenance')
+    if (not isinstance(alpha, torch.Tensor) or alpha.dtype != torch.float32
+            or alpha.shape != () or alpha.requires_grad or alpha.grad is not None
+            or not torch.equal(alpha.detach().cpu(), torch.tensor(expected_alpha, dtype=torch.float32))):
+        raise ValueError('Frozen correlation alpha buffer differs from the training provenance')
+
+
+def _correlation_inputs(model, config, mapping, train_loader, data_manifest):
+    """Pin correlation to the actual training files before creating the run."""
+    from .correlation import load_label_correlation
+
+    for key in ('experiment', 'correlation_version', 'correlation_alpha'):
+        if config.get(key) != model.model_config.get(key):
+            raise ValueError(f'Correlation model and training config differ: {key}')
+    if config.get('experiment') != 'E3_paper_s1':
+        raise ValueError('Correlation training requires experiment=E3_paper_s1')
+    train_path = getattr(train_loader.dataset, 'source_path', None)
+    if train_path is None or data_manifest is None:
+        raise ValueError('E3 training requires the training source path and data manifest')
+    data_dir = train_path.parent
+    if verify_data(data_dir) != data_manifest:
+        raise ValueError('Correlation training data differs from the supplied manifest')
+    paths = {'correlation_path': model.correlation_artifact_path,
+             'correlation_sources_path': model.correlation_sources_path}
+    if any(path is None for path in paths.values()):
+        raise ValueError('E3 training requires correlation artifact and source paths')
+    artifact = load_label_correlation(
+        paths['correlation_path'], mapping=mapping, config=config, train_path=train_path,
+        mapping_path=data_dir / 'label_mapping.json', manifest_path=data_dir / 'manifest.json',
+        sources_path=paths['correlation_sources_path'],
+        artifact_sha256=model.correlation_artifact_sha256)
+    metadata = artifact['metadata']
+    if metadata != model.correlation_metadata:
+        raise ValueError('Correlation input provenance differs from model initialization')
+    labels = train_loader.dataset.labels
+    if (len(labels) != metadata['num_samples']
+            or labels.sum(dim=0).tolist() != artifact['support']):
+        raise ValueError('Training loader labels differ from the correlation source')
+    _check_correlation_buffers(model.head.label_correlation, model.head.correlation_alpha,
+                               metadata, config['correlation_alpha'])
+    saved_paths = {'correlation_path': 'label_correlation.pt',
+                   'correlation_sources_path': 'correlation_sources.md'}
+    provenance = {'artifact_sha256': model.correlation_artifact_sha256, 'metadata': metadata,
+                  'alpha': config['correlation_alpha'],
+                  'alpha_float32': model.head.correlation_alpha.item(),
+                  'source_paths': {key: str(path) for key, path in paths.items()},
+                  'run_paths': saved_paths,
+                  'specification_sha256': sha256_file(ROOT / 'docs/e3_paper_s1/README.md')}
+    return {**config, **saved_paths}, paths, provenance
+
+
+def _check_frozen_state(model, provenance, correlation_provenance=None):
+    from .label_embeddings import tensor_sha256
+
+    embeddings = model.head.label_embeddings
+    if (embeddings.dtype != torch.float32 or embeddings.requires_grad or embeddings.grad is not None
+            or tensor_sha256(embeddings) != provenance['metadata']['embeddings_sha256']):
+        raise ValueError('Checkpoint changed the frozen label embeddings')
+    if correlation_provenance is not None:
+        _check_correlation_buffers(model.head.label_correlation, model.head.correlation_alpha,
+                                   correlation_provenance['metadata'], correlation_provenance['alpha'])
 
 
 def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_manifest=None):
@@ -180,8 +256,12 @@ def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_ma
         raise ValueError('Configured model_type differs from the training model')
     saved_config = {**config, 'model_type': model_type}
     semantic_paths = provenance = None
-    if model_type == 'label_semantic':
+    correlation_paths = correlation_provenance = None
+    if model_type in ('label_semantic', 'correlation_semantic'):
         saved_config, semantic_paths, provenance = _semantic_inputs(model, config, mapping)
+    if model_type == 'correlation_semantic':
+        saved_config, correlation_paths, correlation_provenance = _correlation_inputs(
+            model, saved_config, mapping, train_loader, data_manifest)
     source_config = None
     if config.get('source_config_path'):
         source_config = Path(config['source_config_path'])
@@ -210,6 +290,10 @@ def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_ma
         for key, source in semantic_paths.items():
             shutil.copyfile(source, out / saved_config[key])
         write_json(out / 'embedding_provenance.json', provenance)
+    if correlation_paths is not None:
+        for key, source in correlation_paths.items():
+            shutil.copyfile(source, out / saved_config[key])
+        write_json(out / 'correlation_provenance.json', correlation_provenance)
     if source_config is not None:
         shutil.copyfile(source_config, out / 'source_config.json')
     record_environment(out)
@@ -236,12 +320,12 @@ def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_ma
               f"macro_f1={metrics['macro_f1']:.4f} weighted_f1={metrics['weighted_f1']:.4f}", flush=True)
         if metrics['macro_f1'] > best:
             best, best_epoch = metrics['macro_f1'], epoch
+            if provenance is not None:
+                _check_frozen_state(model, provenance, correlation_provenance)
             torch.save(model.state_dict(), out / 'best_model.pt')
     model.load_state_dict(torch.load(out / 'best_model.pt', map_location=device, weights_only=True))
     if provenance is not None:
-        from .label_embeddings import tensor_sha256
-        if tensor_sha256(model.head.label_embeddings) != provenance['metadata']['embeddings_sha256']:
-            raise ValueError('Checkpoint changed the frozen label embeddings')
+        _check_frozen_state(model, provenance, correlation_provenance)
     loss, targets, probabilities, ids = run_epoch(model, val_loader, criterion, device)
     metrics = save_evaluation(out, 'validation', loss, targets, probabilities, ids, mapping, best_epoch)
     write_json(out / 'runtime.json', {'seconds': time.monotonic() - start, 'device': str(device),
@@ -268,14 +352,32 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
     out = Path(output_dir) if output_dir else run / 'test_evaluation'
     if out.exists() and any(out.iterdir()):
         raise FileExistsError(f'Choose a new/empty test output directory: {out}')
-    loaders = build_loaders(data_dir, config, splits=('test',), local_files_only=local_files_only)
-    semantic = config.get('model_type', 'linear') == 'label_semantic'
-    provenance = None
+    model_type = config.get('model_type', 'linear')
+    semantic = model_type in ('label_semantic', 'correlation_semantic')
+    provenance = correlation_provenance = None
     if semantic:
         provenance = json.loads((run / 'embedding_provenance.json').read_text(encoding='utf-8'))
         if (sha256_file(run / config['embeddings_path']) != provenance['artifact_sha256']
                 or {key: config[key] for key in provenance['run_paths']} != provenance['run_paths']):
             raise ValueError('Saved embedding artifact/provenance differs from the training run')
+    if model_type == 'correlation_semantic':
+        from .correlation import load_label_correlation
+        correlation_provenance = json.loads((run / 'correlation_provenance.json').read_text(encoding='utf-8'))
+        if (config.get('experiment') != 'E3_paper_s1'
+                or {key: config[key] for key in correlation_provenance['run_paths']}
+                != correlation_provenance['run_paths']
+                or config['correlation_alpha'] != correlation_provenance['alpha']):
+            raise ValueError('Saved correlation config/provenance differs from the training run')
+        artifact = load_label_correlation(
+            run / config['correlation_path'], mapping=mapping, config=config,
+            mapping_path=Path(data_dir) / 'label_mapping.json',
+            manifest_path=Path(data_dir) / 'manifest.json',
+            sources_path=run / config['correlation_sources_path'],
+            artifact_sha256=correlation_provenance['artifact_sha256'])
+        if (artifact['metadata'] != correlation_provenance['metadata']
+                or torch.tensor(config['correlation_alpha'], dtype=torch.float32).item()
+                != correlation_provenance['alpha_float32']):
+            raise ValueError('Saved correlation artifact/provenance differs from the training run')
     model = build_model(config, mapping=mapping, base_dir=run,
                         local_files_only=local_files_only).to(device)
     state = torch.load(run / 'best_model.pt', map_location='cpu', weights_only=True)
@@ -286,8 +388,16 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
                 or not isinstance(embeddings, torch.Tensor) or embeddings.dtype != torch.float32
                 or tensor_sha256(embeddings) != provenance['metadata']['embeddings_sha256']):
             raise ValueError('Checkpoint label embeddings differ from the training provenance')
+    if correlation_provenance is not None:
+        if model.correlation_metadata != correlation_provenance['metadata']:
+            raise ValueError('Model correlation differs from the training provenance')
+        _check_correlation_buffers(state.get('head.label_correlation'), state.get('head.correlation_alpha'),
+                                   correlation_provenance['metadata'], config['correlation_alpha'])
     model.load_state_dict(state)
     del state
+    if provenance is not None:
+        _check_frozen_state(model, provenance, correlation_provenance)
+    loaders = build_loaders(data_dir, config, splits=('test',), local_files_only=local_files_only)
     weights = json.loads((run / 'pos_weight.json').read_text(encoding='utf-8'))['values']
     criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(weights, dtype=torch.float64, device=device))
     selected = json.loads((run / 'validation_metrics.json').read_text(encoding='utf-8'))
@@ -299,5 +409,9 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
                'model_type': config.get('model_type', 'linear'),
                **({'embedding_artifact_sha256': provenance['artifact_sha256'],
                    'embeddings_sha256': provenance['metadata']['embeddings_sha256']}
-                  if provenance is not None else {})})
+                  if provenance is not None else {}),
+               **({'correlation_artifact_sha256': correlation_provenance['artifact_sha256'],
+                   'normalized_sha256': correlation_provenance['metadata']['normalized_sha256'],
+                   'correlation_alpha': config['correlation_alpha']}
+                  if correlation_provenance is not None else {})})
     return save_evaluation(out, 'test', loss, y, p, ids, mapping, selected['best_epoch'])

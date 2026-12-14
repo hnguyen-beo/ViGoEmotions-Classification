@@ -1,4 +1,4 @@
-"""Train the independent E1_paper_s1 baseline; test evaluation is a separate step."""
+"""Shared Scenario 1 training for E1/E2/E3; test evaluation is a separate step."""
 import argparse
 import json
 from datetime import datetime, timezone
@@ -18,8 +18,9 @@ from vigoemotions_classifications.paper_s1.preprocessing import sha256_file, ver
 from vigoemotions_classifications.paper_s1.trainer import fit, make_pos_weight, run_epoch, set_seed
 
 
-def main(*, semantic=False):
-    experiment = 'E2_paper_s1' if semantic else 'E1_paper_s1'
+def main(*, semantic=False, correlation=False):
+    experiment = 'E3_paper_s1' if correlation else ('E2_paper_s1' if semantic else 'E1_paper_s1')
+    semantic = semantic or correlation
     parser = argparse.ArgumentParser(
         description=f'Train {experiment} with the shared Scenario 1 protocol; evaluate test separately.')
     parser.add_argument('--config', type=Path, default=ROOT / f'configs/{experiment.lower()}.json')
@@ -34,17 +35,26 @@ def main(*, semantic=False):
         parser.add_argument('--embeddings-path', type=Path)
         parser.add_argument('--descriptions-path', type=Path)
         parser.add_argument('--sources-path', type=Path)
+    if correlation:
+        parser.add_argument('--correlation-path', type=Path)
+        parser.add_argument('--correlation-sources-path', type=Path)
+        parser.add_argument('--alpha', '--correlation-alpha', dest='correlation_alpha', type=float)
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding='utf-8'))
-    expected_type = 'label_semantic' if semantic else 'linear'
+    expected_type = 'correlation_semantic' if correlation else ('label_semantic' if semantic else 'linear')
     if config.get('model_type', 'linear') != expected_type or config['experiment'] != experiment:
         parser.error(f'This entry point requires {experiment} with model_type={expected_type}')
     config['source_config_path'] = str(args.config.resolve())
     config['source_config_sha256'] = sha256_file(args.config)
     if semantic:
-        for key in ('embeddings_path', 'descriptions_path', 'sources_path'):
+        path_keys = ['embeddings_path', 'descriptions_path', 'sources_path']
+        if correlation:
+            path_keys += ['correlation_path', 'correlation_sources_path']
+        for key in path_keys:
             if getattr(args, key) is not None:
                 config[key] = str(getattr(args, key).resolve())
+    if correlation and args.correlation_alpha is not None:
+        config['correlation_alpha'] = args.correlation_alpha
     for key in ('seed', 'num_workers'):
         if getattr(args, key) is not None:
             config[key] = getattr(args, key)
@@ -55,7 +65,19 @@ def main(*, semantic=False):
     if config['reference_revision'] != manifest['reference_revision']:
         raise ValueError('Config and data reference revisions differ')
     mapping = json.loads((args.data_dir / 'label_mapping.json').read_text(encoding='utf-8'))
+    if correlation:
+        from vigoemotions_classifications.paper_s1.correlation import load_label_correlation
+        load_label_correlation(
+            ROOT / config['correlation_path'], mapping=mapping, config=config,
+            train_path=args.data_dir / 'train.jsonl', mapping_path=args.data_dir / 'label_mapping.json',
+            manifest_path=args.data_dir / 'manifest.json',
+            sources_path=ROOT / config['correlation_sources_path'])
+        alpha = config.get('correlation_alpha')
+        if type(alpha) not in (int, float) or not 0 <= alpha <= 1:
+            parser.error('alpha must be a finite number in [0, 1]')
     run_name = f'seed_{config["seed"]}'
+    if correlation:
+        run_name = f'alpha_{alpha:g}_{run_name}'
     if semantic:
         run_name += '_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')
     out = args.output_dir or ROOT / 'artifacts/experiments' / experiment / run_name

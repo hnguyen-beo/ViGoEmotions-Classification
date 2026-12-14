@@ -9,7 +9,8 @@ from transformers import AutoTokenizer
 
 class PaperScenario1Dataset(Dataset):
     def __init__(self, path, tokenizer, max_length=200, num_labels=28):
-        self.rows = [json.loads(line) for line in Path(path).read_text(encoding='utf-8').splitlines() if line.strip()]
+        self.source_path = Path(path).resolve()
+        self.rows = [json.loads(line) for line in self.source_path.read_text(encoding='utf-8').splitlines() if line.strip()]
         if not self.rows:
             raise ValueError(f'Empty dataset: {path}')
         self.tokenizer, self.max_length = tokenizer, max_length
