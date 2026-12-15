@@ -36,9 +36,15 @@ def main(*, semantic=False, correlation=False):
         parser.add_argument('--descriptions-path', type=Path)
         parser.add_argument('--sources-path', type=Path)
     if correlation:
+        from vigoemotions_classifications.paper_s1.correlation_graph import GRAPH_OPTIONS, HEAD_OPTIONS
         parser.add_argument('--correlation-path', type=Path)
         parser.add_argument('--correlation-sources-path', type=Path)
         parser.add_argument('--alpha', '--correlation-alpha', dest='correlation_alpha', type=float)
+        parser.add_argument('--correlation-head', choices=HEAD_OPTIONS)
+        parser.add_argument('--correlation-graph', choices=GRAPH_OPTIONS)
+        parser.add_argument('--correlation-top-k', type=int)
+        parser.add_argument('--correlation-graph-seed', type=int)
+        parser.add_argument('--correlation-gate-init', type=float)
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding='utf-8'))
     expected_type = 'correlation_semantic' if correlation else ('label_semantic' if semantic else 'linear')
@@ -55,6 +61,15 @@ def main(*, semantic=False, correlation=False):
                 config[key] = str(getattr(args, key).resolve())
     if correlation and args.correlation_alpha is not None:
         config['correlation_alpha'] = args.correlation_alpha
+    if correlation:
+        from vigoemotions_classifications.paper_s1.correlation_graph import correlation_options
+        for key in ('correlation_head', 'correlation_graph', 'correlation_top_k',
+                    'correlation_graph_seed', 'correlation_gate_init'):
+            if getattr(args, key) is not None:
+                config[key] = getattr(args, key)
+        if args.correlation_graph is not None and 'topk' not in args.correlation_graph:
+            config['correlation_top_k'] = None
+        config.update(correlation_options(config))
     for key in ('seed', 'num_workers'):
         if getattr(args, key) is not None:
             config[key] = getattr(args, key)

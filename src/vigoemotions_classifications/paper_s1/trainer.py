@@ -192,12 +192,16 @@ def _check_correlation_buffers(correlation, alpha, metadata, expected_alpha):
 def _correlation_inputs(model, config, mapping, train_loader, data_manifest):
     """Pin correlation to the actual training files before creating the run."""
     from .correlation import load_label_correlation
+    from .correlation_graph import build_correlation_graph, correlation_options
 
     for key in ('experiment', 'correlation_version', 'correlation_alpha'):
         if config.get(key) != model.model_config.get(key):
             raise ValueError(f'Correlation model and training config differ: {key}')
     if config.get('experiment') != 'E3_paper_s1':
         raise ValueError('Correlation training requires experiment=E3_paper_s1')
+    options = correlation_options(config)
+    if options != correlation_options(model.model_config):
+        raise ValueError('Correlation graph/head config differs from model initialization')
     train_path = getattr(train_loader.dataset, 'source_path', None)
     if train_path is None or data_manifest is None:
         raise ValueError('E3 training requires the training source path and data manifest')
@@ -222,15 +226,30 @@ def _correlation_inputs(model, config, mapping, train_loader, data_manifest):
         raise ValueError('Training loader labels differ from the correlation source')
     _check_correlation_buffers(model.head.label_correlation, model.head.correlation_alpha,
                                metadata, config['correlation_alpha'])
+    _, graph_metadata = build_correlation_graph(artifact, options)
+    if graph_metadata != model.correlation_graph_metadata:
+        raise ValueError('Correlation graph differs from model initialization')
+    _check_graph_buffer(getattr(model.head, 'correlation_graph', model.head.label_correlation),
+                        graph_metadata)
     saved_paths = {'correlation_path': 'label_correlation.pt',
                    'correlation_sources_path': 'correlation_sources.md'}
     provenance = {'artifact_sha256': model.correlation_artifact_sha256, 'metadata': metadata,
+                  'graph': graph_metadata,
                   'alpha': config['correlation_alpha'],
                   'alpha_float32': model.head.correlation_alpha.item(),
                   'source_paths': {key: str(path) for key, path in paths.items()},
                   'run_paths': saved_paths,
                   'specification_sha256': sha256_file(ROOT / 'docs/e3_paper_s1/README.md')}
-    return {**config, **saved_paths}, paths, provenance
+    return {**config, **options, **saved_paths}, paths, provenance
+
+
+def _check_graph_buffer(graph, metadata):
+    from .label_embeddings import tensor_sha256
+
+    if (not isinstance(graph, torch.Tensor) or graph.dtype != torch.float32
+            or list(graph.shape) != metadata['shape'] or graph.requires_grad
+            or graph.grad is not None or tensor_sha256(graph) != metadata['graph_sha256']):
+        raise ValueError('Frozen correlation graph buffer differs from the training provenance')
 
 
 def _check_frozen_state(model, provenance, correlation_provenance=None):
@@ -243,6 +262,9 @@ def _check_frozen_state(model, provenance, correlation_provenance=None):
     if correlation_provenance is not None:
         _check_correlation_buffers(model.head.label_correlation, model.head.correlation_alpha,
                                    correlation_provenance['metadata'], correlation_provenance['alpha'])
+        if 'graph' in correlation_provenance:
+            _check_graph_buffer(getattr(model.head, 'correlation_graph', model.head.label_correlation),
+                                correlation_provenance['graph'])
 
 
 def fit(model, train_loader, val_loader, config, output_dir, mapping, *, data_manifest=None):
@@ -362,6 +384,7 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
             raise ValueError('Saved embedding artifact/provenance differs from the training run')
     if model_type == 'correlation_semantic':
         from .correlation import load_label_correlation
+        from .correlation_graph import build_correlation_graph, correlation_options
         correlation_provenance = json.loads((run / 'correlation_provenance.json').read_text(encoding='utf-8'))
         if (config.get('experiment') != 'E3_paper_s1'
                 or {key: config[key] for key in correlation_provenance['run_paths']}
@@ -378,6 +401,12 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
                 or torch.tensor(config['correlation_alpha'], dtype=torch.float32).item()
                 != correlation_provenance['alpha_float32']):
             raise ValueError('Saved correlation artifact/provenance differs from the training run')
+        if 'graph' in correlation_provenance:
+            _, graph_metadata = build_correlation_graph(artifact, config)
+            if graph_metadata != correlation_provenance['graph']:
+                raise ValueError('Saved correlation graph/head differs from the training provenance')
+        elif correlation_options(config) != correlation_options({}):
+            raise ValueError('Legacy correlation runs require the original graph and head')
     model = build_model(config, mapping=mapping, base_dir=run,
                         local_files_only=local_files_only).to(device)
     state = torch.load(run / 'best_model.pt', map_location='cpu', weights_only=True)
@@ -393,6 +422,10 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
             raise ValueError('Model correlation differs from the training provenance')
         _check_correlation_buffers(state.get('head.label_correlation'), state.get('head.correlation_alpha'),
                                    correlation_provenance['metadata'], config['correlation_alpha'])
+        if 'graph' in correlation_provenance:
+            graph = (state.get('head.correlation_graph') if hasattr(model.head, 'correlation_graph')
+                     else state.get('head.label_correlation'))
+            _check_graph_buffer(graph, correlation_provenance['graph'])
     model.load_state_dict(state)
     del state
     if provenance is not None:
@@ -412,6 +445,7 @@ def evaluate_saved(run_dir, data_dir, *, device='cpu', output_dir=None, local_fi
                   if provenance is not None else {}),
                **({'correlation_artifact_sha256': correlation_provenance['artifact_sha256'],
                    'normalized_sha256': correlation_provenance['metadata']['normalized_sha256'],
-                   'correlation_alpha': config['correlation_alpha']}
+                   'correlation_alpha': config['correlation_alpha'],
+                   **({'graph': correlation_provenance['graph']} if 'graph' in correlation_provenance else {})}
                   if correlation_provenance is not None else {})})
     return save_evaluation(out, 'test', loss, y, p, ids, mapping, selected['best_epoch'])

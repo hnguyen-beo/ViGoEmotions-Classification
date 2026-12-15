@@ -1,5 +1,15 @@
 # E3_paper_s1 — Đặc tả Correlation-enhanced Label-Semantic Head
 
+**Cập nhật 15/12/2026:** triển khai v2 và cách chạy mới ở
+[v2.md](v2.md), [config v2](../../configs/e3_v2_paper_s1.json) và
+[notebook v2](../../notebooks/03c_training_correlation_v2_paper_s1.ipynb).
+Notebook 03c gốc đã hoàn tất bốn alpha trên Kaggle: Macro-F1 validation lần
+lượt 0,619336 / 0,613765 / 0,614072 / 0,616498 tại alpha 0 / 0,1 / 0,3 / 0,5;
+chọn alpha 0, chưa đánh giá test. Giữ nguyên notebook có output đó.
+Phần còn lại của tài liệu này lưu **đặc tả và trạng thái lịch sử v1**;
+các câu “chưa chạy GPU”, “chưa có kết quả” bên dưới mô tả ngày lập v1.
+Config `e3_paper_s1.json` và alpha runner cũ vẫn dùng công thức v1.
+
 Ngày lập: 14/12/2026. Phiên bản thiết kế: **1**.
 
 Trạng thái: **đã hoàn thành bước 1–8 và notebook điều phối bước 9**: đặc tả, module/test correlation,

@@ -1,4 +1,4 @@
-"""E3: signed correlation residual on fixed E before the E2 label projection."""
+"""E3: legacy embedding residuals and bounded, gated correction of E2 logits."""
 import copy
 import json
 import math
@@ -11,6 +11,7 @@ from transformers import AutoConfig, AutoModel
 
 from .correlation import DEFAULT_OUTPUT as DEFAULT_CORRELATION_OUTPUT
 from .correlation import ATOL32, RTOL32, load_label_correlation
+from .correlation_graph import build_correlation_graph, correlation_options
 from .label_embeddings import DEFAULT_OUTPUT, load_label_embeddings
 from .label_semantic import LabelSemanticHead, _head_options
 from .preprocessing import sha256_file
@@ -43,7 +44,6 @@ def _correlation_buffers(embeddings, label_correlation, correlation_alpha):
             or not 0 <= correlation_alpha <= 1):
         raise ValueError('correlation_alpha must be a finite number in [0, 1]')
     alpha = torch.tensor(correlation_alpha, dtype=torch.float32)
-    _enhanced_embeddings(embeddings, correlation, alpha)
     return correlation, alpha
 
 
@@ -55,16 +55,21 @@ class CorrelationSemanticHead(LabelSemanticHead):
     """
 
     def __init__(self, hidden_size, label_embeddings, label_correlation, correlation_alpha,
-                 projection_dim=None, initial_scale=10.0):
+                 projection_dim=None, initial_scale=10.0, *, graph=None):
         super().__init__(hidden_size, label_embeddings, projection_dim, initial_scale)
         correlation, alpha = _correlation_buffers(
             self.label_embeddings, label_correlation, correlation_alpha)
         self.register_buffer('label_correlation', correlation, persistent=True)
         self.register_buffer('correlation_alpha', alpha, persistent=True)
+        if graph is not None:
+            effective, _ = _correlation_buffers(self.label_embeddings, graph, correlation_alpha)
+            self.register_buffer('correlation_graph', effective, persistent=True)
+        self.effective_label_embeddings()
 
     def effective_label_embeddings(self):
         return _enhanced_embeddings(
-            self.label_embeddings, self.label_correlation, self.correlation_alpha)
+            self.label_embeddings, getattr(self, 'correlation_graph', self.label_correlation),
+            self.correlation_alpha)
 
     def forward(self, text_features):
         if text_features.ndim != 2 or text_features.shape[1] != self.hidden_size:
@@ -81,10 +86,49 @@ class CorrelationSemanticHead(LabelSemanticHead):
         return logits
 
 
+class GatedCorrelationSemanticHead(LabelSemanticHead):
+    """One bounded, instance-dependent correction of E2 logits.
+
+    p = sigmoid(z0); D = A * tanh(edge_weights)
+    z = z0 + alpha * sigmoid(W_g h + b_g) * (p @ D.T).
+
+    Edge weights start at zero: the initial output is exactly E2. Gate weights
+    start at zero with a small nonzero gate bias, allowing edge gradients on
+    the first step and gate gradients once the correction becomes nonzero.
+    No extra RNG is consumed, preserving E2 encoder/head/dropout initialization.
+    """
+
+    def __init__(self, hidden_size, label_embeddings, label_correlation, correlation_alpha,
+                 projection_dim=None, initial_scale=10.0, *, graph, gate_init=.1):
+        super().__init__(hidden_size, label_embeddings, projection_dim, initial_scale)
+        correlation, alpha = _correlation_buffers(
+            self.label_embeddings, label_correlation, correlation_alpha)
+        effective, _ = _correlation_buffers(self.label_embeddings, graph, correlation_alpha)
+        if type(gate_init) not in (int, float) or not math.isfinite(gate_init) or not 0 < gate_init < 1:
+            raise ValueError('gate_init must be finite and in (0, 1)')
+        self.register_buffer('label_correlation', correlation, persistent=True)
+        self.register_buffer('correlation_alpha', alpha, persistent=True)
+        self.register_buffer('correlation_graph', effective, persistent=True)
+        self.edge_weights = nn.Parameter(torch.zeros(self.num_labels, self.num_labels))
+        self.gate_weight = nn.Parameter(torch.zeros(self.num_labels, hidden_size))
+        self.gate_bias = nn.Parameter(torch.full(
+            (self.num_labels,), math.log(gate_init / (1 - gate_init))))
+
+    def forward(self, text_features):
+        base = super().forward(text_features)
+        weights = self.correlation_graph * self.edge_weights.tanh()
+        message = base.sigmoid() @ weights.T
+        gate = F.linear(text_features, self.gate_weight, self.gate_bias).sigmoid()
+        logits = base + self.correlation_alpha * gate * message
+        if not torch.isfinite(logits).all():
+            raise ValueError('Correlation semantic logits must be finite')
+        return logits
+
+
 class CorrelationSemanticModel(nn.Module):
     """ViSoBERT pooler -> E2 dropout -> correlation-enhanced semantic head.
 
-    Validate both artifacts and E' before loading the backbone. As in E2,
+    Validate both artifacts, graph options and residual E' before the backbone. As in E2,
     construct the encoder before the head; correlation consumes no RNG.
     No label encoding or Pearson estimation occurs during forward/loading.
     """
@@ -104,8 +148,12 @@ class CorrelationSemanticModel(nn.Module):
             raise ValueError('Description sources differ from the embedding source')
         correlation = load_label_correlation(
             correlation_path, mapping=mapping, config=config, sources_path=correlation_sources_path)
+        options = correlation_options(config)
+        graph, graph_metadata = build_correlation_graph(correlation, options)
         alpha = config.get('correlation_alpha')
         _correlation_buffers(artifact['embeddings'], correlation['normalized'], alpha)
+        if options['correlation_head'] == 'embedding_residual':
+            _enhanced_embeddings(artifact['embeddings'], graph, torch.tensor(alpha))
         hidden_size = metadata['hidden_size']
         projection_dim = _head_options(hidden_size, config.get('projection_dim'),
                                        config.get('initial_scale', 10.0))
@@ -134,9 +182,16 @@ class CorrelationSemanticModel(nn.Module):
         self.bert = encoder
         self.bert.requires_grad_(True)
         self.drop = nn.Dropout(dropout)
-        self.head = CorrelationSemanticHead(
+        head_type = (GatedCorrelationSemanticHead if options['correlation_head'] == 'gated_logits'
+                     else CorrelationSemanticHead)
+        head_kwargs = {}
+        if head_type is GatedCorrelationSemanticHead:
+            head_kwargs = {'graph': graph, 'gate_init': options['correlation_gate_init']}
+        elif options['correlation_graph'] != 'signed':
+            head_kwargs = {'graph': graph}
+        self.head = head_type(
             hidden_size, artifact['embeddings'], correlation['normalized'], alpha,
-            projection_dim, config.get('initial_scale', 10.0))
+            projection_dim, config.get('initial_scale', 10.0), **head_kwargs)
         self.model_type = 'correlation_semantic'
         self.label_mapping = dict(artifact['label_mapping'])
         self.label_names = list(artifact['label_names'])
@@ -146,11 +201,12 @@ class CorrelationSemanticModel(nn.Module):
         self.embedding_descriptions_path = Path(descriptions_path).resolve() if descriptions_path else None
         self.embedding_sources_path = Path(sources_path).resolve() if sources_path else None
         self.correlation_metadata = copy.deepcopy(correlation['metadata'])
+        self.correlation_graph_metadata = graph_metadata
         self.correlation_artifact_sha256 = sha256_file(correlation_path)
         self.correlation_artifact_path = Path(correlation_path).resolve()
         self.correlation_sources_path = (Path(correlation_sources_path).resolve()
                                          if correlation_sources_path else None)
-        self.model_config = {**config, 'experiment': 'E3_paper_s1', 'model_type': self.model_type,
+        self.model_config = {**config, **options, 'experiment': 'E3_paper_s1', 'model_type': self.model_type,
                              'projection_dim': projection_dim, 'correlation_alpha': alpha,
                              'initial_scale': config.get('initial_scale', 10.0)}
 

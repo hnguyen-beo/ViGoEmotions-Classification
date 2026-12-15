@@ -3,6 +3,7 @@ import csv
 import hashlib
 import json
 import math
+import statistics
 import shutil
 import subprocess
 import sys
@@ -237,6 +238,8 @@ class E3Sweep:
         return {'alpha': alpha, 'seed': self.seed, 'best_epoch': metrics['best_epoch'],
                 'validation_macro_f1': metrics['macro_f1'], 'validation_micro_f1': metrics['micro_f1'],
                 'validation_loss': metrics['loss'], 'threshold': .5,
+                **{f'validation_{key}': metrics[key] for key in
+                   ('weighted_f1', 'macro_precision', 'macro_recall', 'subset_accuracy', 'hamming_loss')},
                 'checkpoint_sha256': sha256_file(run / 'best_model.pt')}
 
     def evaluate(self):
@@ -250,4 +253,207 @@ class E3Sweep:
             '--output-dir', exported / 'test_evaluation', '--device', self.device,
         ], self.output_dir / 'logs/evaluate_selected.log', repo_root=self.repo_root)
         return read_json(exported / 'test_evaluation/test_metrics.json')
+
+
+class E3AblationSweep(E3Sweep):
+    """Separate graph and head ablations, with paired seeds and mean selection.
+
+    The legacy alpha sweep stays available. Each variant starts from a fresh
+    model; shuffled graphs are diagnostics and are excluded from selection.
+    """
+
+    def __init__(self, *, stage='graph', seeds=(42,), head_graph='positive_topk',
+                 top_k=3, residual_alpha=.1, gated_alpha=1., **kwargs):
+        from .correlation_graph import correlation_options
+
+        if stage not in ('graph', 'head'):
+            raise ValueError('Ablation stage must be graph or head')
+        if (not seeds or len(set(seeds)) != len(seeds)
+                or any(type(s) is not int or not 0 <= s < 2**32 for s in seeds)):
+            raise ValueError('Seeds must be unique integers in [0, 2**32)')
+        if head_graph not in ('signed', 'positive', 'positive_topk'):
+            raise ValueError('Choose an unshuffled graph for the head comparison')
+        if type(top_k) is not int or top_k < 1:
+            raise ValueError('top_k must be a positive integer')
+        if any(type(a) not in (int, float) or not math.isfinite(a) or not 0 < a <= 1
+               for a in (residual_alpha, gated_alpha)):
+            raise ValueError('Residual and gated alpha must be finite and in (0, 1]')
+        super().__init__(seed=seeds[0], alphas=(0.,), **kwargs)
+        self.stage, self.seeds = stage, tuple(seeds)
+        self.head_graph, self.top_k = head_graph, top_k
+        self.residual_alpha, self.gated_alpha = residual_alpha, gated_alpha
+        self.base_config = read_json(self.config_path)
+        correlation_options(self.base_config)
+
+    def variants(self):
+        baseline = ('baseline', 'embedding_residual', 'signed', 0., True)
+        if self.stage == 'graph':
+            return [baseline,
+                    ('signed_residual', 'embedding_residual', 'signed', self.residual_alpha, True),
+                    ('positive_residual', 'embedding_residual', 'positive', self.residual_alpha, True),
+                    ('topk_residual', 'embedding_residual', 'positive_topk', self.residual_alpha, True)]
+        return [baseline,
+                ('graph_residual', 'embedding_residual', self.head_graph, self.residual_alpha, True),
+                ('gated', 'gated_logits', self.head_graph, self.gated_alpha, True),
+                ('gated_shuffled', 'gated_logits', f'shuffled_{self.head_graph}', self.gated_alpha, False)]
+
+    def _variant_config(self, variant, seed):
+        from .correlation_graph import correlation_options
+
+        name, head, graph, alpha, _ = variant
+        config = {**self.base_config, 'seed': seed, 'correlation_head': head,
+                  'correlation_graph': graph, 'correlation_alpha': alpha,
+                  'num_workers': self.num_workers, 'device': self.device,
+                  'correlation_top_k': self.top_k if 'topk' in graph else None}
+        config.update(correlation_options(config))
+        return config
+
+    def _plan(self):
+        return {'stage': self.stage, 'seeds': list(self.seeds), 'head_graph': self.head_graph,
+                'top_k': self.top_k, 'residual_alpha': self.residual_alpha,
+                'gated_alpha': self.gated_alpha,
+                'config_sha256': sha256_file(self.config_path),
+                'embeddings_sha256': sha256_file(self.embeddings_path),
+                'correlation_sha256': sha256_file(self.correlation_path),
+                'data_manifest_sha256': sha256_file(self.data_dir / 'manifest.json'),
+                'variants': [v[0] for v in self.variants()], 'threshold': .5}
+
+    def _verify_plan(self, *, create=False):
+        path = self.output_dir / 'ablation_manifest.json'
+        plan = self._plan()
+        if path.exists():
+            if read_json(path) != plan:
+                raise ValueError('Ablation inputs or plan changed; choose a new output directory')
+        elif create:
+            write_json(path, plan)
+        else:
+            raise ValueError('Missing ablation manifest; run prepare first')
+
+    def prepare(self):
+        # Reject incompatible resumes before replacing any existing manifest.
+        if (self.output_dir / 'ablation_manifest.json').exists():
+            self._verify_plan()
+        super().prepare()
+        self._verify_plan(create=True)
+        write_json(self.output_dir / 'sweep_manifest.json', {
+            **self._plan(), 'sweep_kind': 'ablation', 'repository_commit': self.source_commit,
+            'selection': 'mean_validation_macro_f1_across_seeds',
+            'shuffled_controls_eligible': False})
+
+    def train(self):
+        if not (self.output_dir / 'ablation_manifest.json').exists():
+            self.prepare()
+        self._verify_plan()
+        repo_content = repository_content_index(self.repo_root)
+        results = []
+        for variant in self.variants():
+            for seed in self.seeds:
+                self.seed = seed
+                config = self._variant_config(variant, seed)
+                name = f'{variant[0]}_seed_{seed}'
+                staged, exported = self.workspace / 'runs' / name, self.output_dir / 'runs' / name
+                variant_config = self.workspace / 'configs' / f'{name}.json'
+                if exported.exists():
+                    parent = self.workspace / 'rechecked'
+                    parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.TemporaryDirectory(dir=parent) as temporary:
+                        restored = restore_run(exported, Path(temporary) / 'run', repo_root=self.repo_root)
+                        row = self._variant_result(restored, config)
+                else:
+                    if staged.exists():
+                        raise FileExistsError(f'Use a new output directory for unfinished run: {staged}')
+                    write_json(variant_config, config)
+                    run_logged([
+                        self.python, '-B', self.repo_root / 'scripts/train_e3_paper_s1.py',
+                        '--config', variant_config, '--data-dir', self.data_dir,
+                        '--embeddings-path', self.embeddings_path, '--correlation-path', self.correlation_path,
+                        '--seed', str(seed), '--num-workers', str(self.num_workers),
+                        '--device', self.device, '--output-dir', staged,
+                    ], self.output_dir / f'logs/train_{name}.log', repo_root=self.repo_root)
+                    row = self._variant_result(staged, config)
+                    export_run(staged, exported, repo_root=self.repo_root, repo_content=repo_content)
+                results.append({**row, 'variant': variant[0], 'selection_eligible': variant[4],
+                                'run_dir': exported.relative_to(self.output_dir).as_posix()})
+                write_json(self.output_dir / 'ablation_results.json', results)
+                print(f'Saved {name}: validation Macro-F1={row["validation_macro_f1"]}', flush=True)
+        summary, selection = summarize_ablations(results, self.variants(), self.seeds)
+        write_json(self.output_dir / 'ablation_summary.json', summary)
+        write_json(self.output_dir / 'selection.json', {**selection, 'repository_commit': self.source_commit})
+        with (self.output_dir / 'ablation_results.csv').open('w', encoding='utf-8', newline='') as file:
+            writer = csv.DictWriter(file, fieldnames=list(results[0]))
+            writer.writeheader()
+            writer.writerows(results)
+        print(f'Selected variant by mean validation Macro-F1: {selection["variant"]}', flush=True)
+        return results
+
+    def _variant_result(self, run, expected):
+        from .correlation_graph import correlation_options
+
+        saved = read_json(run / 'config.json')
+        if correlation_options(saved) != correlation_options(expected):
+            raise ValueError('Saved graph/head differs from the requested ablation')
+        for key, value in expected.items():
+            if key in ('embeddings_path', 'descriptions_path', 'sources_path',
+                       'correlation_path', 'correlation_sources_path'):
+                continue  # Portable run paths; input hashes are checked by the plan/export.
+            if key == 'projection_dim' and value is None:
+                value = read_json(run / 'embedding_provenance.json')['metadata']['hidden_size']
+            if saved.get(key) != value:
+                raise ValueError(f'Saved ablation config differs: {key}')
+        return {**self._result(run, expected['correlation_alpha']),
+                'correlation_head': saved['correlation_head'],
+                'correlation_graph': saved['correlation_graph']}
+
+    def evaluate(self):
+        self._verify_plan()
+        results = read_json(self.output_dir / 'ablation_results.json')
+        _, expected = summarize_ablations(results, self.variants(), self.seeds)
+        selection = read_json(self.output_dir / 'selection.json')
+        if any(selection.get(key) != value for key, value in expected.items()):
+            raise ValueError('Selection differs from the completed validation comparison')
+        metrics = []
+        for row in selection['runs']:
+            exported = checked_path(self.output_dir, row['run_dir'])
+            restored = restore_run(exported, self.workspace / 'evaluation' / exported.name,
+                                   repo_root=self.repo_root)
+            config = self._variant_config(next(v for v in self.variants()
+                                              if v[0] == selection['variant']), row['seed'])
+            self.seed = row['seed']
+            checked = self._variant_result(restored, config)
+            if checked['checkpoint_sha256'] != row['checkpoint_sha256']:
+                raise ValueError('Selected checkpoint changed')
+            run_logged([
+                self.python, '-B', self.repo_root / 'scripts/evaluate_e3_paper_s1.py',
+                '--run-dir', restored, '--data-dir', self.data_dir,
+                '--output-dir', exported / 'test_evaluation', '--device', self.device,
+            ], self.output_dir / f'logs/evaluate_{exported.name}.log', repo_root=self.repo_root)
+            metrics.append({'seed': row['seed'], **read_json(exported / 'test_evaluation/test_metrics.json')})
+        write_json(self.output_dir / 'test_results.json', metrics)
+        return metrics
+
+
+def summarize_ablations(results, variants, seeds):
+    """Select a configuration across all paired seeds, never the best seed."""
+    expected = {(v[0], seed) for v in variants for seed in seeds}
+    actual = [(r['variant'], r['seed']) for r in results]
+    if len(actual) != len(set(actual)) or set(actual) != expected:
+        raise ValueError('Complete every declared variant and seed before selection')
+    summary = []
+    for name, _, _, _, eligible in variants:
+        rows = [r for r in results if r['variant'] == name]
+        scores = [r['validation_macro_f1'] for r in rows]
+        if not all(math.isfinite(s) for s in scores):
+            raise ValueError('Validation Macro-F1 must be finite')
+        summary.append({'variant': name, 'selection_eligible': eligible, 'num_seeds': len(seeds),
+                        'macro_f1_mean': statistics.mean(scores),
+                        'macro_f1_std': statistics.stdev(scores) if len(scores) > 1 else None,
+                        **{f'{key}_mean': statistics.mean(r[f'validation_{key}'] for r in rows)
+                           for key in ('micro_f1', 'weighted_f1', 'macro_precision', 'macro_recall',
+                                       'subset_accuracy', 'hamming_loss')}})
+    # Stable min preserves the declared order, preferring baseline on exact ties.
+    selected = min((r for r in summary if r['selection_eligible']), key=lambda r: -r['macro_f1_mean'])
+    return summary, {'variant': selected['variant'], 'selected_on': 'validation',
+                     'criterion': 'mean_macro_f1_across_seeds', 'tie_break': 'declared_variant_order',
+                     'seeds': list(seeds), 'full_comparison_completed': True,
+                     'runs': [r for r in results if r['variant'] == selected['variant']]}
 

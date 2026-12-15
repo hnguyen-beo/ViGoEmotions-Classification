@@ -23,21 +23,23 @@ NOTEBOOK = ROOT / 'notebooks/03c_training_correlation_paper_s1.ipynb'
 
 
 def cells():
-    return {cell['id']: ''.join(cell['source']) for cell in json.loads(NOTEBOOK.read_text())['cells']}
+    # Kaggle replaces cell IDs in downloaded executed notebooks. Preserve the
+    # user's outputs and identify the six legacy code cells by their order.
+    code = [cell for cell in json.loads(NOTEBOOK.read_text())['cells'] if cell['cell_type'] == 'code']
+    return {name: ''.join(cell['source']) for name, cell in zip(
+        ('configuration', 'setup', 'inputs', 'training', 'selection', 'evaluation'), code)}
 
 
 class NotebookStructureTests(unittest.TestCase):
-    def test_clean_notebook_uses_e2_dataset_gpu_and_same_protocol_defaults(self):
+    def test_archived_notebook_retains_e2_dataset_and_legacy_protocol_defaults(self):
         notebook = json.loads(NOTEBOOK.read_text())
         e2 = json.loads((ROOT / 'notebooks/03b_training_semantic_paper_s1.ipynb').read_text())
         self.assertEqual(notebook['nbformat'], 4)
         self.assertEqual(notebook['metadata']['kaggle']['dataSources'], e2['metadata']['kaggle']['dataSources'])
-        self.assertTrue(notebook['metadata']['kaggle']['isGpuEnabled'])
+        self.assertEqual(notebook['metadata']['kaggle']['accelerator'], 'nvidiaTeslaT4')
         self.assertTrue(notebook['metadata']['kaggle']['isInternetEnabled'])
         for cell in notebook['cells']:
             if cell['cell_type'] == 'code':
-                self.assertIsNone(cell['execution_count'])
-                self.assertEqual(cell['outputs'], [])
                 compile(''.join(cell['source']), cell['id'], 'exec')
         namespace = {}
         with redirect_stdout(io.StringIO()):
