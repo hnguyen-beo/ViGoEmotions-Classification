@@ -16,6 +16,8 @@ def main():
     for name in ('data-dir', 'embeddings-path', 'workspace', 'output-dir'):
         parser.add_argument(f'--{name}', type=Path, required=True)
     parser.add_argument('--correlation-path', type=Path)
+    parser.add_argument('--baseline-source', type=Path,
+                        help='Previous sweep output or exported baseline run; reuse without retraining')
     parser.add_argument('--stage', choices=('graph', 'head'), default='graph')
     parser.add_argument('--seeds', type=int, nargs='+', default=[42])
     parser.add_argument('--head-graph', choices=('signed', 'positive', 'positive_topk'), default='positive_topk')

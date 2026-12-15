@@ -263,7 +263,7 @@ class E3AblationSweep(E3Sweep):
     """
 
     def __init__(self, *, stage='graph', seeds=(42,), head_graph='positive_topk',
-                 top_k=3, residual_alpha=.1, gated_alpha=1., **kwargs):
+                 top_k=3, residual_alpha=.1, gated_alpha=1., baseline_source=None, **kwargs):
         from .correlation_graph import correlation_options
 
         if stage not in ('graph', 'head'):
@@ -282,6 +282,7 @@ class E3AblationSweep(E3Sweep):
         self.stage, self.seeds = stage, tuple(seeds)
         self.head_graph, self.top_k = head_graph, top_k
         self.residual_alpha, self.gated_alpha = residual_alpha, gated_alpha
+        self.baseline_source = Path(baseline_source).resolve() if baseline_source is not None else None
         self.base_config = read_json(self.config_path)
         correlation_options(self.base_config)
 
@@ -345,6 +346,10 @@ class E3AblationSweep(E3Sweep):
             self.prepare()
         self._verify_plan()
         repo_content = repository_content_index(self.repo_root)
+        # Resolve explicit sources for every missing baseline before any training.
+        # A missing/mismatched source must not silently trigger another GPU run.
+        baseline_sources = {seed: self._find_baseline(seed) for seed in self.seeds
+                            if not (self.output_dir / f'runs/baseline_seed_{seed}').exists()}
         results = []
         for variant in self.variants():
             for seed in self.seeds:
@@ -359,6 +364,11 @@ class E3AblationSweep(E3Sweep):
                     with tempfile.TemporaryDirectory(dir=parent) as temporary:
                         restored = restore_run(exported, Path(temporary) / 'run', repo_root=self.repo_root)
                         row = self._variant_result(restored, config)
+                        reuse = (read_json(restored / 'baseline_reuse.json')
+                                 if (restored / 'baseline_reuse.json').exists() else None)
+                elif variant[0] == 'baseline' and baseline_sources.get(seed) is not None:
+                    row, reuse = self._reuse_baseline(baseline_sources[seed], exported, config, repo_content)
+                    print(f'Reused baseline seed {seed}: {reuse["source_run"]}', flush=True)
                 else:
                     if staged.exists():
                         raise FileExistsError(f'Use a new output directory for unfinished run: {staged}')
@@ -372,7 +382,10 @@ class E3AblationSweep(E3Sweep):
                     ], self.output_dir / f'logs/train_{name}.log', repo_root=self.repo_root)
                     row = self._variant_result(staged, config)
                     export_run(staged, exported, repo_root=self.repo_root, repo_content=repo_content)
+                    reuse = None
                 results.append({**row, 'variant': variant[0], 'selection_eligible': variant[4],
+                                'baseline_reused': reuse is not None,
+                                'baseline_source': reuse['source_run'] if reuse is not None else None,
                                 'run_dir': exported.relative_to(self.output_dir).as_posix()})
                 write_json(self.output_dir / 'ablation_results.json', results)
                 print(f'Saved {name}: validation Macro-F1={row["validation_macro_f1"]}', flush=True)
@@ -385,6 +398,82 @@ class E3AblationSweep(E3Sweep):
             writer.writerows(results)
         print(f'Selected variant by mean validation Macro-F1: {selection["variant"]}', flush=True)
         return results
+
+    def _find_baseline(self, seed):
+        """Accept a previous sweep or one exported baseline, including read-only mounts.
+
+        Without an explicit source, look only in sibling sweep outputs. Selection
+        is deterministic by path, never by validation score. Explicit missing
+        seeds fail early; they are not replaced by another seed or a new run.
+        """
+        if self.baseline_source is not None:
+            root = self.baseline_source
+            candidate = root if (root / 'export_manifest.json').is_file() else root / f'runs/baseline_seed_{seed}'
+            if not (candidate / 'export_manifest.json').is_file():
+                raise ValueError(f'No exported baseline for seed {seed} in {root}; '
+                                 'provide the previous graph-stage output with all requested seeds')
+            return candidate
+        candidates = sorted(self.output_dir.parent.glob(f'*/runs/baseline_seed_{seed}/export_manifest.json'))
+        return next((path.parent for path in candidates if path.parent.parent.parent != self.output_dir), None)
+
+    def _check_baseline_compatibility(self, run, config):
+        import importlib.metadata
+        import platform
+        import torch
+        from .correlation import load_label_correlation
+        from .preprocessing import verify_data
+
+        row = self._variant_result(run, config)
+        if read_json(run / 'data_manifest.json') != verify_data(self.data_dir):
+            raise ValueError('Baseline data manifest differs from this sweep')
+        saved = read_json(run / 'config.json')
+        if sha256_file(run / saved['embeddings_path']) != sha256_file(self.embeddings_path):
+            raise ValueError('Baseline label embeddings differ from this sweep')
+        for key in ('descriptions_path', 'sources_path'):
+            if sha256_file(run / saved[key]) != sha256_file(self.repo_root / self.base_config[key]):
+                raise ValueError(f'Baseline {key} differs from this sweep')
+        current = load_label_correlation(
+            self.correlation_path, mapping=read_json(self.data_dir / 'label_mapping.json'))['metadata']
+        previous = read_json(run / 'correlation_provenance.json')['metadata']
+        # Artifact creation timestamps and file hashes may differ across sessions.
+        for key in ('correlation_version', 'train_sha256', 'mapping_sha256', 'manifest_sha256',
+                    'sources_sha256', 'pearson_sha256', 'normalized_sha256'):
+            if previous[key] != current[key]:
+                raise ValueError(f'Baseline correlation source differs: {key}')
+        environment = read_json(run / 'environment.json')
+        expected = {'python': platform.python_version(), 'torch': str(torch.__version__),
+                    'cuda_runtime': torch.version.cuda}
+        if any(environment.get(key) != value for key, value in expected.items()):
+            raise ValueError('Baseline Python/PyTorch/CUDA environment differs from this sweep')
+        packages = sorted(f'{d.metadata["Name"]}=={d.version}' for d in importlib.metadata.distributions())
+        if sorted((run / 'environment.txt').read_text().splitlines()) != packages:
+            raise ValueError('Baseline package versions differ from this sweep')
+        runtime = read_json(run / 'runtime.json')
+        if runtime['device'] != self.device:
+            raise ValueError('Baseline training device differs from this sweep')
+        if self.device.startswith('cuda') and runtime['gpu'] != torch.cuda.get_device_name(self.device):
+            raise ValueError('Baseline GPU type differs from this sweep')
+        return row
+
+    def _reuse_baseline(self, source, exported, config, repo_content):
+        parent = self.workspace / 'reused_baselines'
+        parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with tempfile.TemporaryDirectory(dir=parent) as temporary:
+                restored = restore_run(source, Path(temporary) / 'run', repo_root=self.repo_root)
+                row = self._check_baseline_compatibility(restored, config)
+                reuse = {'source_run': str(source),
+                         'source_export_manifest_sha256': sha256_file(source / 'export_manifest.json'),
+                         'checkpoint_sha256': row['checkpoint_sha256'], 'seed': config['seed']}
+                # The imported run must stay portable when the original mount disappears.
+                # Any earlier test evaluation belongs to the source run, not this sweep.
+                shutil.rmtree(restored / 'test_evaluation', ignore_errors=True)
+                write_json(restored / 'baseline_reuse.json', reuse)
+                export_run(restored, exported, repo_root=self.repo_root, repo_content=repo_content)
+                return row, reuse
+        except (ValueError, FileNotFoundError) as error:
+            raise ValueError(f'Cannot reuse baseline seed {config["seed"]} from {source}: {error}. '
+                             'No baseline was retrained; use a compatible export/source/environment.') from error
 
     def _variant_result(self, run, expected):
         from .correlation_graph import correlation_options

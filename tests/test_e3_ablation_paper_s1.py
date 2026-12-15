@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import unittest
+import torch
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -12,8 +13,9 @@ from unittest.mock import patch
 import test_e3_training_paper_s1 as fixtures
 from vigoemotions_classifications.paper_s1.preprocessing import ROOT
 from vigoemotions_classifications.paper_s1.sweep import (
-    E3AblationSweep, read_json, sha256_file, summarize_ablations,
+    E3AblationSweep, read_json, restore_run, sha256_file, summarize_ablations,
 )
+from vigoemotions_classifications.paper_s1.trainer import evaluate_saved
 
 
 class AblationSweepTests(unittest.TestCase):
@@ -42,10 +44,11 @@ class AblationSweepTests(unittest.TestCase):
         patch('vigoemotions_classifications.paper_s1.sweep.read_json', side_effect=read).start()
 
     def sweep(self, **kwargs):
-        return E3AblationSweep(config_path=self.config_path, data_dir=self.data,
-                               embeddings_path=self.artifact, correlation_path=self.correlation_path,
-                               workspace=self.root / 'workspace', output_dir=self.output,
-                               repo_root=ROOT, device='cpu', num_workers=0, **kwargs)
+        return E3AblationSweep(**{
+            'config_path': self.config_path, 'data_dir': self.data,
+            'embeddings_path': self.artifact, 'correlation_path': self.correlation_path,
+            'workspace': self.root / 'workspace', 'output_dir': self.output,
+            'repo_root': ROOT, 'device': 'cpu', 'num_workers': 0, **kwargs})
 
     def test_graph_stage_executes_four_distinct_variants_and_resumes_without_training(self):
         sweep = self.sweep()
@@ -124,6 +127,107 @@ class AblationSweepTests(unittest.TestCase):
                 self.sweep(**kwargs)
         self.assertEqual(self.calls, [])
 
+    def test_head_reuses_baseline_and_remains_portable_after_graph_output_disappears(self):
+        with redirect_stdout(io.StringIO()):
+            graph_rows = self.sweep().train()
+            # The next Kaggle session regenerates Pearson with a new timestamp:
+            # whole-file hashes differ while the verified statistics are identical.
+            correlation = torch.load(self.correlation_path, weights_only=True)
+            correlation['metadata']['created_at_utc'] = '2026-12-15T00:00:00+00:00'
+            regenerated = self.root / 'new_correlation.pt'
+            torch.save(correlation, regenerated)
+            head = self.sweep(stage='head', baseline_source=self.output,
+                              correlation_path=regenerated, output_dir=self.root / 'head_output',
+                              workspace=self.root / 'head_workspace')
+            head_rows = head.train()
+            self.assertEqual(head.train(), head_rows)
+        self.assertEqual(len(self.calls), 7)
+        self.assertFalse(graph_rows[0]['baseline_reused'])
+        self.assertTrue(head_rows[0]['baseline_reused'])
+        self.assertEqual(head_rows[0]['checkpoint_sha256'], graph_rows[0]['checkpoint_sha256'])
+        original = self.output / graph_rows[0]['run_dir']
+        imported = head.output_dir / head_rows[0]['run_dir']
+        self.assertEqual((original / 'validation_predictions.jsonl').read_bytes(),
+                         (imported / 'validation_predictions.jsonl').read_bytes())
+        self.assertTrue((imported / 'baseline_reuse.json').is_file())
+        shutil.rmtree(self.output)
+        shutil.rmtree(self.root / 'workspace')
+        restored = restore_run(imported, self.root / 'restored_baseline')
+        with redirect_stdout(io.StringIO()):
+            metrics = evaluate_saved(restored, self.data, local_files_only=True)
+        self.assertEqual(metrics['split'], 'test')
+        self.assertEqual(len(self.calls), 7)  # Neither import, resume nor evaluation retrained it.
+
+    def test_baseline_from_different_validation_data_is_rejected_before_training(self):
+        with redirect_stdout(io.StringIO()):
+            self.sweep().train()
+        changed_data = self.root / 'changed_data'
+        shutil.copytree(self.data, changed_data)
+        validation = changed_data / 'validation.jsonl'
+        rows = [json.loads(line) for line in validation.read_text().splitlines()]
+        rows[0]['model_text'] = 'A different validation example'
+        validation.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        manifest = read_json(changed_data / 'manifest.json')
+        manifest['files_sha256']['validation.jsonl'] = sha256_file(validation)
+        (changed_data / 'manifest.json').write_text(json.dumps(manifest))
+        head = self.sweep(stage='head', data_dir=changed_data, baseline_source=self.output,
+                          output_dir=self.root / 'head_output')
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'Baseline data manifest differs'):
+            head.train()
+        self.assertEqual(len(self.calls), 4)
+
+    def test_sibling_discovery_reuses_each_seed_without_selecting_by_score(self):
+        with redirect_stdout(io.StringIO()):
+            graph_rows = self.sweep(seeds=(42, 43)).train()
+            head = self.sweep(stage='head', seeds=(42, 43), output_dir=self.root / 'head_output',
+                              workspace=self.root / 'head_workspace')
+            head_rows = head.train()
+        self.assertEqual(len(self.calls), 14)  # Eight graph runs, six new head runs.
+        baselines = [r for r in head_rows if r['variant'] == 'baseline']
+        self.assertTrue(all(r['baseline_reused'] for r in baselines))
+        for baseline in baselines:
+            source = next(r for r in graph_rows if r['variant'] == 'baseline'
+                          and r['seed'] == baseline['seed'])
+            self.assertEqual(baseline['checkpoint_sha256'], source['checkpoint_sha256'])
+
+    def test_explicit_missing_seed_and_mismatched_config_do_not_retrain_baseline(self):
+        with redirect_stdout(io.StringIO()):
+            self.sweep().train()
+        invalid = self.sweep(stage='head', seeds=(42, 43), baseline_source=self.output,
+                             output_dir=self.root / 'missing_seed')
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'seed 43'):
+            invalid.train()
+        changed = self.root / 'different_config.json'
+        changed.write_text(json.dumps({**self.config, 'epochs': self.config['epochs'] + 1}))
+        invalid = self.sweep(stage='head', baseline_source=self.output, config_path=changed,
+                             output_dir=self.root / 'mismatched_config')
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'No baseline was retrained'):
+            invalid.train()
+        self.assertEqual(len(self.calls), 4)
+
+    def test_corrupt_or_incompatible_environment_baselines_do_not_trigger_fallback_training(self):
+        with redirect_stdout(io.StringIO()):
+            rows = self.sweep().train()
+        source = self.output / rows[0]['run_dir']
+        # Update the manifest as well, so this exercises environment compatibility
+        # rather than only the generic export hash guard.
+        environment = source / 'environment.json'
+        value = read_json(environment)
+        value['torch'] = 'different-version'
+        environment.write_text(json.dumps(value))
+        manifest_path = source / 'export_manifest.json'
+        manifest = read_json(manifest_path)
+        manifest['files']['environment.json']['sha256'] = sha256_file(environment)
+        manifest_path.write_text(json.dumps(manifest))
+        head = self.sweep(stage='head', baseline_source=source, output_dir=self.root / 'head')
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'environment differs'):
+            head.train()
+        checkpoint = source / 'best_model.pt'
+        checkpoint.write_bytes(checkpoint.read_bytes() + b'corrupt')
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'Hash'):
+            head.train()
+        self.assertEqual(len(self.calls), 4)
+
     def test_v2_notebook_executes_graph_and_head_stages_without_test_by_default(self):
         notebook = read_json(ROOT / 'notebooks/03c_training_correlation_v2_paper_s1.ipynb')
         code = {cell['id']: ''.join(cell['source']) for cell in notebook['cells']
@@ -150,14 +254,17 @@ class AblationSweepTests(unittest.TestCase):
                              train_python=ROOT / '.venv/bin/python', config_path=self.config_path,
                              DATA_DIR=self.data, EMBEDDINGS_PATH=self.artifact,
                              OUTPUT_ROOT=self.root / f'output_{stage}', DEVICE='cpu',
-                             NUM_WORKERS=0, STAGE=stage)
+                             NUM_WORKERS=0, STAGE=stage,
+                             BASELINE_SOURCE=self.root / 'output_graph' if stage == 'head' else None)
             with patch('subprocess.run', side_effect=launch), redirect_stdout(io.StringIO()), \
                     patch('IPython.display.display'), patch('matplotlib.pyplot.show'):
                 for name in ('inputs', 'training', 'selection', 'evaluation'):
                     exec(code[name], namespace)
             self.assertFalse(namespace['EVALUATE_TEST'])
             self.assertTrue((namespace['OUTPUT_ROOT'] / 'ablation_comparison.png').exists())
-        self.assertEqual(len(self.calls), 8)
+        self.assertEqual(len(self.calls), 7)
+        baseline = read_json(self.root / 'output_head/ablation_results.json')[0]
+        self.assertTrue(baseline['baseline_reused'])
 
 
 class AblationSelectionTests(unittest.TestCase):
