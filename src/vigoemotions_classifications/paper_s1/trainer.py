@@ -2,6 +2,7 @@
 import importlib.metadata
 import json
 import math
+import os
 import platform
 import random
 import shutil
@@ -19,7 +20,31 @@ from ..evaluation import compute_metrics, compute_per_label_metrics
 from .preprocessing import ROOT, sha256_file, verify_data, write_json
 
 
+def expected_reproducibility_settings():
+    return {'deterministic_algorithms': True, 'deterministic_warn_only': False,
+            'cudnn_deterministic': True, 'cudnn_benchmark': False,
+            'cublas_workspace_config': os.environ.get('CUBLAS_WORKSPACE_CONFIG', ':4096:8')}
+
+
+def reproducibility_settings():
+    """Record effective settings, rather than inferring them from a seed."""
+    return {'deterministic_algorithms': torch.are_deterministic_algorithms_enabled(),
+            'deterministic_warn_only': torch.is_deterministic_algorithms_warn_only_enabled(),
+            'cudnn_deterministic': torch.backends.cudnn.deterministic,
+            'cudnn_benchmark': torch.backends.cudnn.benchmark,
+            'cublas_workspace_config': os.environ.get('CUBLAS_WORKSPACE_CONFIG')}
+
+
 def set_seed(seed):
+    workspace = os.environ.get('CUBLAS_WORKSPACE_CONFIG')
+    if workspace is None:
+        if torch.cuda.is_initialized():
+            raise RuntimeError('Set CUBLAS_WORKSPACE_CONFIG=:4096:8 before CUDA initialization; '
+                               'restart the process/kernel and run again.')
+        os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
+    elif workspace not in (':4096:8', ':16:8'):
+        raise ValueError('CUBLAS_WORKSPACE_CONFIG must be :4096:8 or :16:8 for deterministic training')
+    torch.use_deterministic_algorithms(True, warn_only=False)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -121,7 +146,8 @@ def record_environment(out):
                                          for p in files if p.is_file()})
     write_json(out / 'environment.json', {'python': platform.python_version(),
                'platform': platform.platform(), 'torch': torch.__version__,
-               'cuda_runtime': torch.version.cuda})
+               'cuda_runtime': torch.version.cuda,
+               'reproducibility': reproducibility_settings()})
     for name in ('pyproject.toml', 'uv.lock', '.python-version'):
         if (ROOT / name).is_file():
             shutil.copyfile(ROOT / name, out / name)

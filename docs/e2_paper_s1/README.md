@@ -113,6 +113,9 @@ gốc hoặc mã hóa lại mô tả khi chuyển run sang máy khác.
 
 ## 3. Protocol chung với E1
 
+Các lượt train mới từ 18/12/2026 bật deterministic algorithms trong trainer
+chung. Xem [hướng dẫn kiểm tra và chạy E2/E3 α = 0](../e3_paper_s1/deterministic_training_guide.md).
+
 Nguồn đối chiếu hiện tại: [cấu hình E1](../../configs/e1_paper_s1.json),
 [model E1](../../src/vigoemotions_classifications/paper_s1/model.py),
 [dataset](../../src/vigoemotions_classifications/paper_s1/dataset.py),

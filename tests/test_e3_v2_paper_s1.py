@@ -3,8 +3,10 @@ import copy
 import io
 import json
 import math
+import tempfile
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -235,24 +237,31 @@ class GatedTrainingTests(fixtures.E3TrainingTests):
 
 
 class V2NotebookTests(unittest.TestCase):
-    def test_clean_v2_notebook_and_config_preserve_protocol_and_disable_test(self):
-        notebook = json.loads((ROOT / 'notebooks/03c_training_correlation_v2_paper_s1.ipynb').read_text())
-        self.assertTrue(notebook['metadata']['kaggle']['isGpuEnabled'])
-        code = {cell['id']: ''.join(cell['source']) for cell in notebook['cells']
-                if cell['cell_type'] == 'code'}
-        for cell in notebook['cells']:
-            if cell['cell_type'] == 'code':
-                self.assertEqual(cell['outputs'], [])
-                self.assertIsNone(cell['execution_count'])
-                compile(''.join(cell['source']), cell['id'], 'exec')
-        namespace = {}
-        exec(code['configuration'], namespace)
-        self.assertEqual(namespace['STAGE'], 'graph')
-        self.assertEqual(namespace['SEEDS'], (42,))
-        self.assertEqual(namespace['TOP_K'], 3)
-        with redirect_stdout(io.StringIO()):
-            exec(code['evaluation'], namespace)
-        self.assertFalse(namespace['EVALUATE_TEST'])
+    def test_graph_and_head_notebooks_preserve_protocol_and_disable_test(self):
+        for stage in ('graph', 'head'):
+            notebook = json.loads((ROOT / f'notebooks/03c_training_correlation_{stage}.ipynb').read_text())
+            self.assertTrue(notebook['metadata']['kaggle']['isGpuEnabled'])
+            code = [''.join(cell['source']) for cell in notebook['cells'] if cell['cell_type'] == 'code']
+            for source in code:
+                compile(source, f'{stage} notebook', 'exec')
+            configuration = next(source for source in code if 'run_env = dict(os.environ,' in source)
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / 'export_manifest.json').write_text('{}')
+                if stage == 'head':
+                    self.assertIn('BASELINE_SOURCE = None', configuration)
+                    configuration = configuration.replace('BASELINE_SOURCE = None',
+                                                          f'BASELINE_SOURCE = Path({tmp!r})')
+                namespace = {}
+                exec(configuration, namespace)
+            self.assertEqual(namespace['STAGE'], stage)
+            self.assertEqual(namespace['SEEDS'], (42,))
+            self.assertEqual(namespace['TOP_K'], 3)
+            self.assertEqual(namespace['run_env']['CUBLAS_WORKSPACE_CONFIG'], ':4096:8')
+            if stage == 'graph':
+                self.assertTrue(any('check_e2_e3_determinism_paper_s1.py' in source for source in code))
+            with redirect_stdout(io.StringIO()):
+                exec(next(source for source in code if 'EVALUATE_TEST = False' in source), namespace)
+            self.assertFalse(namespace['EVALUATE_TEST'])
         config = json.loads((ROOT / 'configs/e3_v2_paper_s1.json').read_text())
         e2 = json.loads((ROOT / 'configs/e2_paper_s1.json').read_text())
         for key, value in e2.items():

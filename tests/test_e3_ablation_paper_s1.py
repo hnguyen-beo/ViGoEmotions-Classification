@@ -228,10 +228,30 @@ class AblationSweepTests(unittest.TestCase):
             head.train()
         self.assertEqual(len(self.calls), 4)
 
+    def test_baseline_without_deterministic_provenance_is_rejected_before_training(self):
+        with redirect_stdout(io.StringIO()):
+            rows = self.sweep().train()
+        source = self.output / rows[0]['run_dir']
+        environment = source / 'environment.json'
+        original = read_json(environment)
+        for settings in (None, {**original['reproducibility'], 'deterministic_algorithms': False}):
+            with self.subTest(settings=settings):
+                environment.write_text(json.dumps({**original, 'reproducibility': settings}))
+                manifest_path = source / 'export_manifest.json'
+                manifest = read_json(manifest_path)
+                manifest['files']['environment.json']['sha256'] = sha256_file(environment)
+                manifest_path.write_text(json.dumps(manifest))
+                head = self.sweep(stage='head', baseline_source=source,
+                                  output_dir=self.root / 'head')
+                with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, 'reproducibility'):
+                    head.train()
+        self.assertEqual(len(self.calls), 4)
+
+        # Automatic sibling discovery skips legacy runs so a fresh graph can train.
+        fresh = self.sweep(output_dir=self.root / 'fresh_graph', workspace=self.root / 'fresh_workspace')
+        self.assertIsNone(fresh._find_baseline(42))
+
     def test_v2_notebook_executes_graph_and_head_stages_without_test_by_default(self):
-        notebook = read_json(ROOT / 'notebooks/03c_training_correlation_v2_paper_s1.ipynb')
-        code = {cell['id']: ''.join(cell['source']) for cell in notebook['cells']
-                if cell['cell_type'] == 'code'}
         real_run = subprocess.run
 
         def launch(arguments, **kwargs):
@@ -244,8 +264,20 @@ class AblationSweepTests(unittest.TestCase):
         import matplotlib
         matplotlib.use('Agg')
         for stage in ('graph', 'head'):
+            notebook = read_json(ROOT / f'notebooks/03c_training_correlation_{stage}.ipynb')
+            sources = [''.join(cell['source']) for cell in notebook['cells']
+                       if cell['cell_type'] == 'code']
+            configuration = next(source for source in sources if 'run_env = dict(os.environ,' in source)
+            if stage == 'head':
+                baseline = self.root / 'output_graph/runs/baseline_seed_42'
+                configuration = configuration.replace('BASELINE_SOURCE = None',
+                                                      f'BASELINE_SOURCE = Path({str(baseline)!r})')
+            code = {name: next(source for source in sources if marker in source)
+                    for name, marker in [('inputs', 'sweep_command ='), ('training', 'print("Stage:"'),
+                                         ('selection', 'import pandas as pd'),
+                                         ('evaluation', 'EVALUATE_TEST = False')]}
             namespace = {}
-            exec(code['configuration'], namespace)
+            exec(configuration, namespace)
             workspace = self.root / stage
             shared = workspace / 'shared/pearson_train_v1.pt'
             shared.parent.mkdir(parents=True)
@@ -255,6 +287,7 @@ class AblationSweepTests(unittest.TestCase):
                              DATA_DIR=self.data, EMBEDDINGS_PATH=self.artifact,
                              OUTPUT_ROOT=self.root / f'output_{stage}', DEVICE='cpu',
                              NUM_WORKERS=0, STAGE=stage,
+                             HEAD_GRAPH='positive_topk',
                              BASELINE_SOURCE=self.root / 'output_graph' if stage == 'head' else None)
             with patch('subprocess.run', side_effect=launch), redirect_stdout(io.StringIO()), \
                     patch('IPython.display.display'), patch('matplotlib.pyplot.show'):

@@ -1,12 +1,16 @@
 """Shared Scenario 1 training for E1/E2/E3; test evaluation is a separate step."""
 import argparse
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src')]
+
+# Set before importing torch or checking CUDA availability in the CLI.
+os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
 
 import torch
 from torch import nn
@@ -23,7 +27,8 @@ def main(*, semantic=False, correlation=False):
     semantic = semantic or correlation
     parser = argparse.ArgumentParser(
         description=f'Train {experiment} with the shared Scenario 1 protocol; evaluate test separately.')
-    parser.add_argument('--config', type=Path, default=ROOT / f'configs/{experiment.lower()}.json')
+    config_name = 'e3_v2_paper_s1' if correlation else experiment.lower()
+    parser.add_argument('--config', type=Path, default=ROOT / f'configs/{config_name}.json')
     parser.add_argument('--data-dir', type=Path, default=ROOT / 'data/processed_paper_s1')
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')

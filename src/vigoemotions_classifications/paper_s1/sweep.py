@@ -123,27 +123,12 @@ def restore_run(exported, destination, *, repo_root=ROOT):
     return destination
 
 
-def select_alpha(results, *, alphas, source_commit):
-    if len(results) != len(alphas) or not results:
-        raise ValueError('Complete the declared alpha runs before selecting a configuration')
-    if any(not math.isfinite(row['validation_macro_f1']) for row in results):
-        raise ValueError('Validation Macro-F1 must be finite')
-    selected = min(results, key=lambda row: (-row['validation_macro_f1'], row['alpha']))
-    return {**selected, 'selected_on': 'validation', 'criterion': 'macro_f1',
-            'tie_break': 'smallest_alpha', 'full_grid_completed': sorted(alphas) == [0., .1, .3, .5],
-            'searched_alphas': list(alphas), 'repository_commit': source_commit}
-
-
-class E3Sweep:
-    """Prepare shared inputs, call one training process per alpha, and export results."""
+class _E3SweepBase:
+    """Prepare and validate shared inputs/results for E3 v2 ablations."""
 
     def __init__(self, *, config_path, data_dir, embeddings_path, workspace, output_dir,
-                 alphas=(0., .1, .3, .5), seed=42, num_workers=2, device='cuda',
+                 seed=42, num_workers=2, device='cuda',
                  correlation_path=None, repo_root=ROOT, python=sys.executable):
-        if (not alphas or len(set(alphas)) != len(alphas)
-                or any(type(a) not in (int, float) or not math.isfinite(a) or not 0 <= a <= 1
-                       for a in alphas)):
-            raise ValueError('Alphas must be unique finite numbers in [0, 1]')
         self.repo_root = Path(repo_root).resolve()
         self.config_path = Path(config_path).resolve()
         self.data_dir = Path(data_dir).resolve()
@@ -152,7 +137,7 @@ class E3Sweep:
         self.output_dir = Path(output_dir).resolve()
         self.correlation_path = (Path(correlation_path).resolve() if correlation_path else
                                  self.workspace / 'shared/pearson_train_v1.pt')
-        self.alphas, self.seed, self.num_workers = tuple(sorted(alphas)), seed, num_workers
+        self.seed, self.num_workers = seed, num_workers
         self.device, self.python = device, str(python)
         self.source_commit = subprocess.check_output(
             ['git', 'rev-parse', 'HEAD'], cwd=self.repo_root, text=True).strip()
@@ -182,53 +167,7 @@ class E3Sweep:
                   'embeddings_sha256': sha256_file(self.embeddings_path),
                   'correlation_sha256': sha256_file(self.correlation_path)}
         write_json(self.output_dir / 'input_verification.json', report)
-        write_json(self.output_dir / 'sweep_manifest.json', {
-            'experiment': 'E3_paper_s1', 'repository_url': REPOSITORY_URL,
-            'repository_commit': self.source_commit, 'seed': self.seed, 'alphas': self.alphas,
-            'threshold': .5, 'config_sha256': sha256_file(self.config_path),
-            'embeddings_sha256': report['embeddings_sha256'],
-            'correlation_sha256': report['correlation_sha256'],
-            'selection': 'highest_validation_macro_f1_then_smallest_alpha',
-        })
         print(f'Inputs ready. GPU: {gpu}', flush=True)
-
-    def train(self):
-        if not self.correlation_path.exists():
-            self.prepare()
-        repo_content = repository_content_index(self.repo_root)
-        results = []
-        for alpha in self.alphas:
-            name = f'alpha_{alpha:g}_seed_{self.seed}'
-            staged, exported = self.workspace / 'runs' / name, self.output_dir / 'runs' / name
-            if exported.exists():
-                parent = self.workspace / 'rechecked'
-                parent.mkdir(parents=True, exist_ok=True)
-                with tempfile.TemporaryDirectory(dir=parent) as temporary:
-                    restored = restore_run(exported, Path(temporary) / 'run', repo_root=self.repo_root)
-                    row = self._result(restored, alpha)
-            else:
-                if staged.exists():
-                    raise FileExistsError(f'Use a new sweep for this unfinished run: {staged}')
-                run_logged([
-                    self.python, '-B', self.repo_root / 'scripts/train_e3_paper_s1.py',
-                    '--config', self.config_path, '--data-dir', self.data_dir,
-                    '--embeddings-path', self.embeddings_path, '--correlation-path', self.correlation_path,
-                    '--seed', str(self.seed), '--num-workers', str(self.num_workers),
-                    '--device', self.device, '--alpha', str(alpha), '--output-dir', staged,
-                ], self.output_dir / f'logs/train_{name}.log', repo_root=self.repo_root)
-                row = self._result(staged, alpha)
-                export_run(staged, exported, repo_root=self.repo_root, repo_content=repo_content)
-            results.append({**row, 'run_dir': exported.relative_to(self.output_dir).as_posix()})
-            write_json(self.output_dir / 'alpha_results.json', results)
-            print(f'Saved {name}: validation Macro-F1={row["validation_macro_f1"]}', flush=True)
-        selection = select_alpha(results, alphas=self.alphas, source_commit=self.source_commit)
-        write_json(self.output_dir / 'selection.json', selection)
-        with (self.output_dir / 'alpha_results.csv').open('w', encoding='utf-8', newline='') as file:
-            writer = csv.DictWriter(file, fieldnames=list(results[0]))
-            writer.writeheader()
-            writer.writerows(results)
-        print(f'Selected alpha: {selection["alpha"]}; output: {self.output_dir}', flush=True)
-        return results
 
     def _result(self, run, alpha):
         config, metrics = read_json(run / 'config.json'), read_json(run / 'validation_metrics.json')
@@ -242,24 +181,11 @@ class E3Sweep:
                    ('weighted_f1', 'macro_precision', 'macro_recall', 'subset_accuracy', 'hamming_loss')},
                 'checkpoint_sha256': sha256_file(run / 'best_model.pt')}
 
-    def evaluate(self):
-        selection = read_json(self.output_dir / 'selection.json')
-        exported = checked_path(self.output_dir, selection['run_dir'])
-        restored = restore_run(exported, self.workspace / 'evaluation' / exported.name,
-                               repo_root=self.repo_root)
-        run_logged([
-            self.python, '-B', self.repo_root / 'scripts/evaluate_e3_paper_s1.py',
-            '--run-dir', restored, '--data-dir', self.data_dir,
-            '--output-dir', exported / 'test_evaluation', '--device', self.device,
-        ], self.output_dir / 'logs/evaluate_selected.log', repo_root=self.repo_root)
-        return read_json(exported / 'test_evaluation/test_metrics.json')
-
-
-class E3AblationSweep(E3Sweep):
+class E3AblationSweep(_E3SweepBase):
     """Separate graph and head ablations, with paired seeds and mean selection.
 
-    The legacy alpha sweep stays available. Each variant starts from a fresh
-    model; shuffled graphs are diagnostics and are excluded from selection.
+    Each variant starts from a fresh model; shuffled graphs are diagnostics
+    and are excluded from selection.
     """
 
     def __init__(self, *, stage='graph', seeds=(42,), head_graph='positive_topk',
@@ -278,7 +204,7 @@ class E3AblationSweep(E3Sweep):
         if any(type(a) not in (int, float) or not math.isfinite(a) or not 0 < a <= 1
                for a in (residual_alpha, gated_alpha)):
             raise ValueError('Residual and gated alpha must be finite and in (0, 1]')
-        super().__init__(seed=seeds[0], alphas=(0.,), **kwargs)
+        super().__init__(seed=seeds[0], **kwargs)
         self.stage, self.seeds = stage, tuple(seeds)
         self.head_graph, self.top_k = head_graph, top_k
         self.residual_alpha, self.gated_alpha = residual_alpha, gated_alpha
@@ -310,6 +236,8 @@ class E3AblationSweep(E3Sweep):
         return config
 
     def _plan(self):
+        from .trainer import expected_reproducibility_settings
+
         return {'stage': self.stage, 'seeds': list(self.seeds), 'head_graph': self.head_graph,
                 'top_k': self.top_k, 'residual_alpha': self.residual_alpha,
                 'gated_alpha': self.gated_alpha,
@@ -317,7 +245,8 @@ class E3AblationSweep(E3Sweep):
                 'embeddings_sha256': sha256_file(self.embeddings_path),
                 'correlation_sha256': sha256_file(self.correlation_path),
                 'data_manifest_sha256': sha256_file(self.data_dir / 'manifest.json'),
-                'variants': [v[0] for v in self.variants()], 'threshold': .5}
+                'variants': [v[0] for v in self.variants()], 'threshold': .5,
+                'reproducibility': expected_reproducibility_settings()}
 
     def _verify_plan(self, *, create=False):
         path = self.output_dir / 'ablation_manifest.json'
@@ -414,7 +343,23 @@ class E3AblationSweep(E3Sweep):
                                  'provide the previous graph-stage output with all requested seeds')
             return candidate
         candidates = sorted(self.output_dir.parent.glob(f'*/runs/baseline_seed_{seed}/export_manifest.json'))
-        return next((path.parent for path in candidates if path.parent.parent.parent != self.output_dir), None)
+        from .trainer import expected_reproducibility_settings
+
+        for path in candidates:
+            if path.parent.parent.parent == self.output_dir:
+                continue
+            manifest = read_json(path)
+            if 'environment.json' in manifest['files']:
+                environment = path.parent / 'environment.json'
+            elif 'environment.json' in manifest['repository_files']:
+                environment = checked_path(self.repo_root, manifest['repository_files']['environment.json']['path'])
+            else:
+                continue
+            # A fresh graph run must not accidentally select a legacy sibling baseline.
+            # Explicit baseline sources still fail validation instead of retraining.
+            if read_json(environment).get('reproducibility') == expected_reproducibility_settings():
+                return path.parent
+        return None
 
     def _check_baseline_compatibility(self, run, config):
         import importlib.metadata
@@ -477,7 +422,12 @@ class E3AblationSweep(E3Sweep):
 
     def _variant_result(self, run, expected):
         from .correlation_graph import correlation_options
+        from .trainer import expected_reproducibility_settings
 
+        if (read_json(run / 'environment.json').get('reproducibility')
+                != expected_reproducibility_settings()):
+            raise ValueError('Saved run reproducibility settings differ; train a new baseline '
+                             'with deterministic algorithms and use a new output directory')
         saved = read_json(run / 'config.json')
         if correlation_options(saved) != correlation_options(expected):
             raise ValueError('Saved graph/head differs from the requested ablation')
